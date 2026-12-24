@@ -1,7 +1,11 @@
 // @ts-nocheck
-// assets/models/entity/boat/boat.js — boat.png only, no foam, wet wood & inner bilge-water realism, wave buoyancy, solid collision & stow/grab animation
+// assets/models/entity/boat/boat.js - Exact boat_mesh.json rasterizer + boat.png (with wood fallback) + wave buoyancy & collision
 
 import { withTimeout } from "../../../../world.js";
+
+const logLoad = (msg, type = "info") => {
+    if (window.__logLoad) window.__logLoad(msg, type);
+};
 
 export const BOAT_WGSL_CODE = /* wgsl */ `
 struct BoatHit {
@@ -72,23 +76,19 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let elev = clamp(max(dir.y, 0.0), 0.0, 1.0);
     let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), overcast);
     let zen = mix(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.23, 0.28, 0.36), overcast);
-    return mix(hor, zen, pow(elev, 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
+    return mix(hor, zen, pow(max(elev, 0.0001), 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
 }
 
 @fragment fn fsBoat(in: VSOut) -> @location(0) vec4<f32> {
     let texel = textureSample(boatTex, boatSampler, in.uv);
-    if (texel.a < 0.05) {
-        discard;
-    }
+    if (texel.a < 0.05) { discard; }
 
     let toCam = bp.camPos.xyz - in.worldPos;
     let dist = length(toCam);
     let V = toCam / max(dist, 0.0001);
 
     var n = normalize(in.normal);
-    if (dot(n, V) < 0.0) {
-        n = -n;
-    }
+    if (dot(n, V) < 0.0) { n = -n; }
 
     let sunDir = normalize(bp.sunDir.xyz);
     let ndotl = max(dot(n, sunDir), 0.0);
@@ -108,7 +108,7 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let floorMask = (1.0 - smoothstep(0.02, 0.20, in.localPos.y)) * smoothstep(-0.08, 0.04, in.localPos.y);
     let bilgePool = clamp(floorMask * (0.48 + rain * 0.42 + puddle * 0.32 + wet * 0.22), 0.0, 0.92);
 
-    var rough = mix(0.76, 0.14, wMix);
+    let rough = mix(0.76, 0.14, wMix);
     if (wMix > 0.01) {
         alb = mix(alb, pow(max(alb, vec3<f32>(0.0005)), vec3<f32>(1.15)) * 0.54, wMix);
     }
@@ -138,8 +138,7 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
         let upR = reflect(-V, normalize(vec3<f32>(n.x * 0.12, 1.0, n.z * 0.12)));
         let poolRefl = evalBoatSkyRefl(upR, overcast, flash);
         let poolFres = clamp(0.18 + 0.72 * pow(max(1.0 - ndv, 0.0), 3.2), 0.18, 0.90);
-        let darkBed = alb * 0.38;
-        let poolCol = mix(darkBed, poolRefl, poolFres);
+        let poolCol = mix(alb * 0.38, poolRefl, poolFres);
         col = mix(col, poolCol, bilgePool * 0.82);
     }
 
@@ -159,59 +158,11 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
 }
 `;
 
-function pushVertexMirroredX(dst, src, o) {
-    dst.push(-src[o], src[o + 1], src[o + 2], -src[o + 3], src[o + 4], src[o + 5], src[o + 6], src[o + 7]);
-}
-
-function pushTri(dst, src, i) {
-    for (let k = 0; k < 24; k++) dst.push(src[i + k]);
-}
-
-function pushTriMirroredX(dst, src, i) {
-    pushVertexMirroredX(dst, src, i);
-    pushVertexMirroredX(dst, src, i + 16);
-    pushVertexMirroredX(dst, src, i + 8);
-}
-
-function mirrorAllTrianglesX(src) {
-    const out = [];
-    for (let i = 0; i + 23 < src.length; i += 24) pushTriMirroredX(out, src, i);
-    return out;
-}
-
-function mirrorHullFromBestSide(src) {
-    const eps = 0.02;
-    const leftIdx = [], rightIdx = [], centerIdx = [];
-    for (let i = 0; i + 23 < src.length; i += 24) {
-        const x0 = src[i], x1 = src[i + 8], x2 = src[i + 16];
-        const minX = Math.min(x0, x1, x2), maxX = Math.max(x0, x1, x2);
-        if (maxX <= eps && minX < -eps) leftIdx.push(i);
-        else if (minX >= -eps && maxX > eps) rightIdx.push(i);
-        else centerIdx.push(i);
-    }
-    const masterIdx = leftIdx.length >= rightIdx.length ? leftIdx : rightIdx;
-    if (masterIdx.length === 0) return Array.from(src);
-    const out = [];
-    for (const i of centerIdx) pushTri(out, src, i);
-    for (const i of masterIdx) {
-        pushTri(out, src, i);
-        pushTriMirroredX(out, src, i);
-    }
-    return out;
-}
-
 function shiftVerticesZ(verts, dz) {
     if (!verts || Math.abs(dz) < 1e-5) return verts;
     const out = Array.from(verts);
     for (let i = 2; i < out.length; i += 8) out[i] += dz;
     return out;
-}
-
-function avgVertexX(verts) {
-    if (!verts || verts.length < 8) return 0;
-    let sum = 0, count = 0;
-    for (let i = 0; i < verts.length; i += 8) { sum += verts[i]; count++; }
-    return count > 0 ? sum / count : 0;
 }
 
 function computeStowTransform(verts, pivot, hullBounds, side) {
@@ -308,7 +259,10 @@ function sampleBoatWaveHeight(x, z, t, wavesEnabled, rainAmount = 0) {
     return h1 + h2 + swell + stormChop;
 }
 
-function mat4Identity() { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]); }
+function mat4Identity() {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
 function mat4Multiply(a, b) {
     const out = new Float32Array(16);
     for (let c = 0; c < 4; c++) {
@@ -322,16 +276,36 @@ function mat4Multiply(a, b) {
     }
     return out;
 }
-function mat4Translate(tx, ty, tz) { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, tx,ty,tz,1]); }
-function mat4Scale(sx, sy, sz) { return new Float32Array([sx,0,0,0, 0,sy,0,0, 0,0,sz,0, 0,0,0,1]); }
-function mat4RotY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); }
-function mat4RotX(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); }
-function mat4RotZ(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); }
+
+function mat4Translate(tx, ty, tz) {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1]);
+}
+
+function mat4Scale(sx, sy, sz) {
+    return new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotY(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotX(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotZ(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
 function mat4Perspective(fovRad, aspect, near, far) {
     const f = 1.0 / Math.tan(fovRad * 0.5);
     const nf = 1.0 / (near - far);
     return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far * nf, -1, 0, 0, near * far * nf, 0]);
 }
+
 function mat4LookAt(eyeX, eyeY, eyeZ, tgtX, tgtY, tgtZ) {
     let fx = tgtX - eyeX, fy = tgtY - eyeY, fz = tgtZ - eyeZ;
     const fl = Math.hypot(fx, fy, fz) || 1;
@@ -339,13 +313,43 @@ function mat4LookAt(eyeX, eyeY, eyeZ, tgtX, tgtY, tgtZ) {
     let rx = -fz, ry = 0, rz = fx;
     const rl = Math.hypot(rx, ry, rz) || 1;
     rx /= rl; ry /= rl; rz /= rl;
-    const ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+    const ux = ry * fz - rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy - ry * fx;
     return new Float32Array([
-        rx, ux, -fx, 0, ry, uy, -fy, 0, rz, uz, -fz, 0,
+        rx, ux, -fx, 0,
+        ry, uy, -fy, 0,
+        rz, uz, -fz, 0,
         -(rx * eyeX + ry * eyeY + rz * eyeZ),
         -(ux * eyeX + uy * eyeY + uz * eyeZ),
-        (fx * eyeX + fy * eyeY + fz * eyeZ), 1
+        (fx * eyeX + fy * eyeY + fz * eyeZ),
+        1
     ]);
+}
+
+function makeFallbackWoodTexView(device) {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#8c6239";
+    ctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 8) {
+        ctx.fillStyle = y % 16 === 0 ? "#7a5330" : "#9b6f43";
+        ctx.fillRect(0, y, 64, 7);
+        ctx.fillStyle = "#54361d";
+        ctx.fillRect(0, y + 7, 64, 1);
+    }
+    const tex = device.createTexture({
+        label: "boat_fallback_wood",
+        size: [64, 64, 1],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+    });
+    device.queue.copyExternalImageToTexture({ source: c }, { texture: tex }, [64, 64]);
+    c.width = 1;
+    c.height = 1;
+    return tex.createView();
 }
 
 function buildPaddleModel(rootMat, grp, activeRx, activeRy, activeRz, equip) {
@@ -373,7 +377,8 @@ export function createBoatSystem({
     isSolidAt, spawnRipple, stormAudio
 }) {
     let bx = startX, by = WATER_Y - 0.08, bz = startZ, boatYaw = startYaw;
-    let speed = 0.0, turnVel = 0.0, inBoat = false, canBoard = false, meshReady = false;
+    let speed = 0.0, turnVel = 0.0, inBoat = false, canBoard = false;
+    let meshReady = false, texReady = false;
     let paddleEquip = 0.0, grabReach = 0.0, rowPhase = 0.0, driveHoldTimer = 0.0;
     let leftSweep = 0.0, rightSweep = 0.0, leftDip = 0.0, rightDip = 0.0, bodyLean = 0.0;
     let hopVel = 0.0, hopOffset = 0.0;
@@ -391,10 +396,10 @@ export function createBoatSystem({
     const SOLID_HALF_L = 0.88;
     const SOLID_DECK_H = 0.52;
 
-    let groupsData = {
+    const groupsData = {
         hull: { pivot: [0, 0, 0], buffer: null, count: 0, stowRot: [0, 0, 0], stowOffset: [0, 0, 0] },
         paddle_left: { pivot: [-0.5625, 0.6875, -0.1875], buffer: null, count: 0, stowRot: [0, 1.35, -0.45], stowOffset: [0.24, -0.22, 0.0] },
-        paddle_right: { pivot: [0.5625, 0.6875, -0.1875], buffer: null, count: 0, stowRot: [0, -1.35, 0.45], stowOffset: [-0.24, -0.22, 0.0] },
+        paddle_right: { pivot: [0.5625, 0.6875, -0.1875], buffer: null, count: 0, stowRot: [0, -1.35, 0.45], stowOffset: [-0.24, -0.22, 0.0] }
     };
 
     let bindGroupLayout = null, pipeline = null, sampler = null, boatTexView = null;
@@ -427,7 +432,7 @@ export function createBoatSystem({
         if (!verticesArray || verticesArray.length === 0) return;
         const arr = new Float32Array(verticesArray);
         const buf = device.createBuffer({
-            label: `boat_${key}_vb`,
+            label: "boat_" + key + "_vb",
             size: arr.byteLength,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
         });
@@ -452,6 +457,9 @@ export function createBoatSystem({
                 addressModeV: "repeat"
             });
 
+            // Always bind a wood fallback immediately so boat_mesh.json renders even if boat.png fails
+            boatTexView = makeFallbackWoodTexView(device);
+
             bindGroupLayout = device.createBindGroupLayout({
                 label: "Boat BindGroupLayout",
                 entries: [
@@ -462,6 +470,13 @@ export function createBoatSystem({
             });
 
             const mod = device.createShaderModule({ label: "Boat Shader (boat.png)", code: BOAT_RASTER_WGSL });
+            const comp = await mod.getCompilationInfo();
+            const errs = comp.messages.filter((m) => m.type === "error");
+            if (errs.length) {
+                logLoad("Boat shader error: " + errs.map((m) => "L" + m.lineNum + ": " + m.message).join(" | "), "err");
+                return;
+            }
+
             pipeline = await device.createRenderPipelineAsync({
                 label: "Boat Pipeline",
                 layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
@@ -469,7 +484,7 @@ export function createBoatSystem({
                     module: mod,
                     entryPoint: "vsBoat",
                     buffers: [{
-                        arrayStride: 8 * 4,
+                        arrayStride: 32,
                         attributes: [
                             { shaderLocation: 0, offset: 0, format: "float32x3" },
                             { shaderLocation: 1, offset: 12, format: "float32x3" },
@@ -481,8 +496,9 @@ export function createBoatSystem({
                 primitive: { topology: "triangle-list", cullMode: "none" },
                 depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
             });
+            rebuildBindGroups();
         } catch (err) {
-            window.__logLoad?.(`Boat pipeline init failed: ${err.message}`, "err");
+            logLoad("Boat pipeline init failed: " + err.message, "err");
             return;
         }
 
@@ -508,12 +524,13 @@ export function createBoatSystem({
                     device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex }, [bmp.width, bmp.height]);
                     bmp.close();
                     boatTexView = tex.createView();
+                    texReady = true;
                     rebuildBindGroups();
-                    window.__logLoad?.(`Loaded boat texture: ${p}`, "ok");
+                    logLoad("Loaded boat texture: " + p, "ok");
                     return;
                 } catch {}
             }
-            window.__logLoad?.("boat.png not found in assets/textures/entity/boat/", "warn");
+            logLoad("boat.png not found (using fallback wood)", "warn");
         })();
 
         const meshPromise = (async () => {
@@ -525,20 +542,19 @@ export function createBoatSystem({
             ];
             for (const p of meshCandidates) {
                 try {
-                    const res = await withTimeout(fetch(p), 2500, null);
+                    const res = await withTimeout(fetch(p), 3000, null);
                     if (!res || !res.ok) continue;
                     const data = await res.json();
-                    if (!data?.groups) continue;
+                    if (!data || !data.groups) continue;
 
                     let hullCenterZ = 0.0;
-                    const hullBounds = { minX: -0.56, maxX: 0.56, minY: 0.0, maxY: 0.55, minZ: -0.85, maxZ: 0.85 };
+                    const hullBounds = { minX: -0.625, maxX: 0.625, minY: 0.0, maxY: 0.5625, minZ: -1.0, maxZ: 1.0 };
 
-                    const rawHull = data.groups.hull?.vertices;
+                    const rawHull = data.groups.hull && data.groups.hull.vertices;
                     if (Array.isArray(rawHull) && rawHull.length >= 24) {
-                        const mirroredHull = mirrorHullFromBestSide(rawHull);
                         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-                        for (let i = 0; i < mirroredHull.length; i += 8) {
-                            const x = mirroredHull[i], y = mirroredHull[i + 1], z = mirroredHull[i + 2];
+                        for (let i = 0; i < rawHull.length; i += 8) {
+                            const x = rawHull[i], y = rawHull[i + 1], z = rawHull[i + 2];
                             if (x < minX) minX = x; if (x > maxX) maxX = x;
                             if (y < minY) minY = y; if (y > maxY) maxY = y;
                             if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
@@ -550,47 +566,33 @@ export function createBoatSystem({
                             hullBounds.minY = minY; hullBounds.maxY = maxY;
                             hullBounds.minZ = minZ - hullCenterZ; hullBounds.maxZ = maxZ - hullCenterZ;
                         }
-                        uploadVertexGroup("hull", shiftVerticesZ(mirroredHull, -hullCenterZ), [0, 0, 0]);
+                        uploadVertexGroup("hull", shiftVerticesZ(rawHull, -hullCenterZ), [0, 0, 0]);
                     }
 
                     const leftGrp = data.groups.paddle_left;
+                    if (leftGrp && Array.isArray(leftGrp.vertices) && leftGrp.vertices.length >= 24) {
+                        const lVerts = shiftVerticesZ(leftGrp.vertices, -hullCenterZ);
+                        const rp = Array.isArray(leftGrp.pivot) && leftGrp.pivot.length === 3 ? leftGrp.pivot : [-0.5625, 0.6875, -0.1875];
+                        const lPivot = [rp[0], rp[1], rp[2] - hullCenterZ];
+                        uploadVertexGroup("paddle_left", lVerts, lPivot, computeStowTransform(lVerts, lPivot, hullBounds, -1));
+                    }
+
                     const rightGrp = data.groups.paddle_right;
-                    const leftLen = Array.isArray(leftGrp?.vertices) ? leftGrp.vertices.length : 0;
-                    const rightLen = Array.isArray(rightGrp?.vertices) ? rightGrp.vertices.length : 0;
-
-                    if (leftLen > 0 || rightLen > 0) {
-                        const srcGrp = leftLen >= rightLen ? leftGrp : rightGrp;
-                        const srcVerts = shiftVerticesZ(srcGrp.vertices, -hullCenterZ);
-                        const rawPivot = Array.isArray(srcGrp.pivot) && srcGrp.pivot.length === 3
-                            ? srcGrp.pivot
-                            : (leftLen >= rightLen ? [-0.5625, 0.6875, -0.1875] : [0.5625, 0.6875, -0.1875]);
-                        const srcPivot = [rawPivot[0], rawPivot[1], rawPivot[2] - hullCenterZ];
-                        const mirroredVerts = mirrorAllTrianglesX(srcVerts);
-                        const mirroredPivot = [-srcPivot[0], srcPivot[1], srcPivot[2]];
-                        const srcIsLeft = avgVertexX(srcVerts) <= 0;
-
-                        uploadVertexGroup(
-                            "paddle_left",
-                            srcIsLeft ? srcVerts : mirroredVerts,
-                            srcIsLeft ? srcPivot : mirroredPivot,
-                            computeStowTransform(srcIsLeft ? srcVerts : mirroredVerts, srcIsLeft ? srcPivot : mirroredPivot, hullBounds, -1)
-                        );
-                        uploadVertexGroup(
-                            "paddle_right",
-                            srcIsLeft ? mirroredVerts : srcVerts,
-                            srcIsLeft ? mirroredPivot : srcPivot,
-                            computeStowTransform(srcIsLeft ? mirroredVerts : srcVerts, srcIsLeft ? mirroredPivot : srcPivot, hullBounds, 1)
-                        );
+                    if (rightGrp && Array.isArray(rightGrp.vertices) && rightGrp.vertices.length >= 24) {
+                        const rVerts = shiftVerticesZ(rightGrp.vertices, -hullCenterZ);
+                        const rp = Array.isArray(rightGrp.pivot) && rightGrp.pivot.length === 3 ? rightGrp.pivot : [0.5625, 0.6875, -0.1875];
+                        const rPivot = [rp[0], rp[1], rp[2] - hullCenterZ];
+                        uploadVertexGroup("paddle_right", rVerts, rPivot, computeStowTransform(rVerts, rPivot, hullBounds, 1));
                     }
 
                     meshReady = Boolean(groupsData.hull.buffer);
-                    window.__logLoad?.(`Loaded boat mesh: ${p} (${groupsData.hull.count} hull verts)`, "ok");
+                    logLoad("Loaded boat mesh: " + p + " (" + groupsData.hull.count + " hull verts)", "ok");
                     return;
                 } catch (err) {
-                    window.__logLoad?.(`boat_mesh.json error (${p}): ${err.message}`, "warn");
+                    logLoad("boat_mesh.json error (" + p + "): " + err.message, "warn");
                 }
             }
-            window.__logLoad?.("boat_mesh.json not found", "warn");
+            logLoad("boat_mesh.json not found", "warn");
         })();
 
         await Promise.all([texPromise, meshPromise]);
@@ -614,7 +616,7 @@ export function createBoatSystem({
 
     function boatCollides(cx, cz) {
         const checkY = Math.floor(WATER_Y - 0.15), topCheckY = Math.floor(WATER_Y + 0.35);
-        for (const [ox, oz] of [[0,0],[.76,0],[-.76,0],[0,.76],[0,-.76],[.56,.56],[-.56,.56],[.56,-.56],[-.56,-.56]]) {
+        for (const [ox, oz] of [[0, 0], [0.76, 0], [-0.76, 0], [0, 0.76], [0, -0.76], [0.56, 0.56], [-0.56, 0.56], [0.56, -0.56], [-0.56, -0.56]]) {
             if (isSolidAt(cx + ox, checkY, cz + oz) || isSolidAt(cx + ox, topCheckY, cz + oz)) return true;
         }
         return false;
@@ -762,10 +764,10 @@ export function createBoatSystem({
 
         const rightX = Math.cos(boatYaw), rightZ = -Math.sin(boatYaw);
         const sampleL = 0.78, sampleW = 0.54;
-        const hBow   = sampleBoatWaveHeight(bx + fwdX * sampleL, bz + fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
+        const hBow = sampleBoatWaveHeight(bx + fwdX * sampleL, bz + fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
         const hStern = sampleBoatWaveHeight(bx - fwdX * sampleL, bz - fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
-        const hPort  = sampleBoatWaveHeight(bx - rightX * sampleW, bz - rightZ * sampleW, tSec, wavesEnabled, rainAmount);
-        const hStbd  = sampleBoatWaveHeight(bx + rightX * sampleW, bz + rightZ * sampleW, tSec, wavesEnabled, rainAmount);
+        const hPort = sampleBoatWaveHeight(bx - rightX * sampleW, bz - rightZ * sampleW, tSec, wavesEnabled, rainAmount);
+        const hStbd = sampleBoatWaveHeight(bx + rightX * sampleW, bz + rightZ * sampleW, tSec, wavesEnabled, rainAmount);
 
         const targetHeave = (hBow + hStern + hPort + hStbd) * 0.25;
         const speedLiftPitch = Math.max(-0.08, Math.min(0.11, speed * 0.015));
@@ -774,12 +776,12 @@ export function createBoatSystem({
         const targetRoll = Math.max(-0.26, Math.min(0.26, Math.atan2(hPort - hStbd, sampleW * 2.0) * 1.55 + turnBank));
 
         const sDt = Math.min(dt, 0.04);
-        bobVel   += ((targetHeave - bobY) * 28.0 - bobVel * 6.5) * sDt;
-        bobY     += bobVel * sDt;
+        bobVel += ((targetHeave - bobY) * 28.0 - bobVel * 6.5) * sDt;
+        bobY += bobVel * sDt;
         pitchVel += ((targetPitch - pitch) * 24.0 - pitchVel * 6.0) * sDt;
-        pitch    += pitchVel * sDt;
-        rollVel  += ((targetRoll - roll) * 22.0 - rollVel * 5.8) * sDt;
-        roll     += rollVel * sDt;
+        pitch += pitchVel * sDt;
+        rollVel += ((targetRoll - roll) * 22.0 - rollVel * 5.8) * sDt;
+        roll += rollVel * sDt;
 
         const loadSink = inBoat ? -0.025 : 0.0;
         by = WATER_Y + BOAT_WATER_Y_OFFSET + loadSink + bobY;
@@ -828,7 +830,7 @@ export function createBoatSystem({
             leftSweep, rightSweep, leftDip, rightDip,
             inBoat, canBoard, bodyLean, grabReach,
             hideWgslBoat: meshReady ? 1 : 0,
-            meshReady,
+            meshReady, texReady,
             seatX: seat.seatX, seatY: seat.seatY, seatZ: seat.seatZ,
             turnDelta: boatYaw - prevYaw, speed
         };
@@ -870,10 +872,22 @@ export function createBoatSystem({
         for (let i = 0; i < 3; i++) {
             partUniformData.set(viewProj, 0);
             partUniformData.set(partModels[i], 16);
-            partUniformData[32] = cam.x; partUniformData[33] = cam.y; partUniformData[34] = cam.z; partUniformData[35] = 0;
-            partUniformData[36] = -0.24; partUniformData[37] = 0.54; partUniformData[38] = -0.806; partUniformData[39] = 0;
-            partUniformData[40] = rainAmount; partUniformData[41] = unifiedFill; partUniformData[42] = flash; partUniformData[43] = bolt;
-            partUniformData[44] = WATER_Y; partUniformData[45] = wetness; partUniformData[46] = stormDark; partUniformData[47] = underCam;
+            partUniformData[32] = cam.x;
+            partUniformData[33] = cam.y;
+            partUniformData[34] = cam.z;
+            partUniformData[35] = 0;
+            partUniformData[36] = -0.24;
+            partUniformData[37] = 0.54;
+            partUniformData[38] = -0.806;
+            partUniformData[39] = 0;
+            partUniformData[40] = rainAmount;
+            partUniformData[41] = unifiedFill;
+            partUniformData[42] = flash;
+            partUniformData[43] = bolt;
+            partUniformData[44] = WATER_Y;
+            partUniformData[45] = wetness;
+            partUniformData[46] = stormDark;
+            partUniformData[47] = underCam;
             device.queue.writeBuffer(partUniformBuffer, i * uniformStride, partUniformData);
         }
 
@@ -908,7 +922,10 @@ export function createBoatSystem({
         toggleBoard,
         resolvePlayerCollision,
         renderRasterPass,
-        getRenderState: () => ({ bx, by, bz, boatYaw, pitch, roll, speed, inBoat, canBoard, paddleEquip, hideWgslBoat: meshReady ? 1 : 0, meshReady }),
+        getRenderState: () => ({
+            bx, by, bz, boatYaw, pitch, roll, speed, inBoat, canBoard, paddleEquip,
+            hideWgslBoat: meshReady ? 1 : 0, meshReady, texReady
+        }),
         resize
     };
 }
