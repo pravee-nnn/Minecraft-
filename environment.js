@@ -8,14 +8,12 @@ fn evalFogColor(rd: vec3<f32>) -> vec3<f32> {
     let rain = u.weather.x;
     let flash = u.weather.z;
 
-    // Clear-day Rayleigh sky: pale horizon -> rich azure -> deep zenith
     let clearHor = vec3<f32>(0.77, 0.88, 0.99);
     let clearMid = vec3<f32>(0.25, 0.54, 0.91);
     let clearZen = vec3<f32>(0.06, 0.22, 0.64);
     var clearCol = mix(clearHor, clearMid, pow(max(elev, 0.0001), 0.38));
     clearCol = mix(clearCol, clearZen, pow(max(elev, 0.0001), 1.25));
 
-    // Storm overcast: moody slate-blue zenith with luminous silver-grey horizon
     let overcastMix = max(storm, rain * 0.85);
     let stormHor = vec3<f32>(0.48, 0.54, 0.62);
     let stormMid = vec3<f32>(0.28, 0.34, 0.43);
@@ -42,10 +40,9 @@ fn evalReflectSky(rd: vec3<f32>) -> vec3<f32> {
     var c = evalFogColor(rd);
     if (rd.y <= 0.012) { return c; }
 
-    let envTime = u.wetData.z;
     let storm = max(u.boltData.z, u.weather.x * 0.85);
     let flash = u.weather.z;
-    let drift = vec2<f32>(envTime * 0.011, envTime * 0.004);
+    let drift = vec2<f32>(u.time * 0.011, u.time * 0.004);
     let cp = rd.xz / (rd.y + 0.095) * 0.54 + drift;
 
     let n1 = noise2(cp);
@@ -109,7 +106,6 @@ fn evalBoltCore(rd: vec3<f32>) -> vec4<f32> {
     let leaderProgress = clamp(age * 22.0, 0.0, 1.0);
     let yBot = max(-0.04, yTop - leaderProgress * 0.94);
 
-    // Broad cumulonimbus sheet-illumination glow behind the bolt trunk
     let topX = mainBoltX(0.64, seed);
     let ncMain = exp(-length(vec2<f32>((bx - topX) * 0.62, (by - 0.56) * 0.98)) * 1.85);
     let ncSide = exp(-length(vec2<f32>((bx - topX - 0.28 * sin(seed * 1.7)) * 0.88, (by - 0.45) * 1.25)) * 2.35) * 0.55;
@@ -125,14 +121,12 @@ fn evalBoltCore(rd: vec3<f32>) -> vec4<f32> {
         let bead = 0.84 + 0.30 * sin(by * 64.0 + seed * 11.0);
         e = e + (core + corona + aura) * cloudExitFade * bead;
 
-        // Ground contact flash at horizon
         if (leaderProgress > 0.92 && by < 0.09) {
             let gD = length(vec2<f32>(bx - mainBoltX(0.0, seed), by * 2.0));
             e = e + exp(-gD * 12.0) * 3.2 * smoothstep(0.92, 1.0, leaderProgress);
         }
     }
 
-    // Forked dendritic branches + fine tertiary twigs
     if (bb >= 0.004) {
         for (var b = 0; b < 7; b++) {
             let fb = f32(b);
@@ -173,14 +167,12 @@ fn cloudDensity3D(p: vec3<f32>, storm: f32) -> f32 {
     let h = p.y;
     if (h <= 0.0 || h >= 1.0) { return 0.0; }
 
-    // Flat condensation base, puffy cauliflower mid-deck, and storm anvil spread
     let baseCut = smoothstep(0.0, 0.11, h);
     let topTaper = 1.0 - smoothstep(0.28, 1.0, h);
     let anvilSpread = smoothstep(0.58, 0.86, h) * (1.0 - smoothstep(0.86, 1.0, h)) * 0.20 * storm;
     let hs = baseCut * topTaper + anvilSpread;
 
-    let envTime = u.wetData.z;
-    let dr = vec2<f32>(envTime * 0.011, envTime * 0.004);
+    let dr = vec2<f32>(u.time * 0.011, u.time * 0.004);
     let q0 = p.xz * 0.39 + dr;
     let bm = noise2(q0) * 0.64 + noise2(q0 * 2.10 + vec2<f32>(4.2, -3.1)) * 0.36;
 
@@ -286,10 +278,9 @@ fn renderFallingRain(ro: vec3<f32>, rd: vec3<f32>, maxDist: f32) -> f32 {
     let hL = length(rd.xz);
     if (hL < 0.08) { return 0.0; }
 
-    let envTime = u.wetData.z;
     let qL = u.camAngles.z;
     let mL = select(2, select(3, 4, qL > 1.5), qL > 0.5);
-    let windSlant = (0.14 + 0.05 * sin(envTime * 0.65)) * rA;
+    let windSlant = (0.14 + 0.05 * sin(u.time * 0.65)) * rA;
     let baseAng = atan2(rd.x, rd.z);
     var a = 0.0;
 
@@ -308,7 +299,7 @@ fn renderFallingRain(ro: vec3<f32>, rd: vec3<f32>, maxDist: f32) -> f32 {
         let uC = (ang / 6.2831853 + 0.5) * floor(R * 72.0);
         let cId = floor(uC);
         let cS = hash21(vec2<f32>(cId, f32(i) * 19.3));
-        let vC = (p.y + envTime * (17.5 + cS * 4.8)) * 0.72 + cS * 37.0;
+        let vC = (p.y + u.time * (17.5 + cS * 4.8)) * 0.72 + cS * 37.0;
         let rF = fract(vC);
         let cH = hash21(vec2<f32>(cId * 1.7 + f32(i) * 13.0, floor(vC) * 2.3));
         if (cH < 1.0 - 0.32 * rA) { continue; }
