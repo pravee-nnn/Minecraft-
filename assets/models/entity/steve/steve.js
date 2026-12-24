@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — Steve physics, raytracer & parallel 1000217732_* PBR loader
+// assets/models/entity/steve/steve.js — Exact 64x64 Steve UV-atlas mapping (all limbs & faces) + 1000217732_* PBR shading
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -10,6 +10,48 @@ export const STEVE_PBR_PATHS = {
 };
 
 export const STEVE_WGSL_CODE = /* wgsl */ `
+fn skinRectUV(uLoc: f32, vLoc: f32, px: f32, py: f32, pw: f32, ph: f32) -> vec2<f32> {
+    let padU = 0.08 / max(pw, 1.0);
+    let padV = 0.08 / max(ph, 1.0);
+    let uc = clamp(uLoc, padU, 1.0 - padU);
+    let vc = clamp(vLoc, padV, 1.0 - padV);
+    return vec2<f32>((px + uc * pw) / 64.0, (py + vc * ph) / 64.0);
+}
+
+fn boxSkinUV(
+    hp: vec3<f32>,
+    ln: vec3<f32>,
+    bMin: vec3<f32>,
+    bMax: vec3<f32>,
+    ox: f32,
+    oy: f32,
+    w: f32,
+    h: f32,
+    d: f32
+) -> vec2<f32> {
+    let sz = max(bMax - bMin, vec3<f32>(0.0001));
+    let fx = clamp((hp.x - bMin.x) / sz.x, 0.0, 1.0); // 0 = Steve Left (-X), 1 = Steve Right (+X)
+    let fy = clamp((bMax.y - hp.y) / sz.y, 0.0, 1.0); // 0 = Top (+Y), 1 = Bottom (-Y)
+    let fz = clamp((hp.z - bMin.z) / sz.z, 0.0, 1.0); // 0 = Front (-Z), 1 = Back (+Z)
+
+    if (ln.z < -0.5) {
+        return skinRectUV(1.0 - fx, fy, ox + d, oy + d, w, h);             // Front (-Z)
+    }
+    if (ln.z > 0.5) {
+        return skinRectUV(fx, fy, ox + d + w + d, oy + d, w, h);           // Back (+Z)
+    }
+    if (ln.x > 0.5) {
+        return skinRectUV(1.0 - fz, fy, ox, oy + d, d, h);                 // Steve Right (+X)
+    }
+    if (ln.x < -0.5) {
+        return skinRectUV(fz, fy, ox + d + w, oy + d, d, h);               // Steve Left (-X)
+    }
+    if (ln.y > 0.5) {
+        return skinRectUV(1.0 - fx, 1.0 - fz, ox + d, oy, w, d);           // Top (+Y)
+    }
+    return skinRectUV(1.0 - fx, fz, ox + d + w, oy, w, d);                 // Bottom (-Y)
+}
+
 fn traceSteve(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> SteveHit {
     var best: SteveHit;
     best.hit = false;
@@ -49,105 +91,85 @@ fn traceSteve(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> SteveHit {
     let lAS = select(0.0, -0.22 - eq * 0.16, inBoat);
     let rAS = select(0.0, 0.22 + eq * 0.16, inBoat);
 
-    let skin = vec3<f32>(0.78, 0.56, 0.42);
-    let hair = vec3<f32>(0.18, 0.11, 0.06);
-    let shirt = vec3<f32>(0.04, 0.56, 0.62);
-    let pants = vec3<f32>(0.14, 0.16, 0.48);
-    let shoe = vec3<f32>(0.24, 0.24, 0.26);
-
-    let hip = vec3<f32>(0.0, 0.72, 0.0);
+    let hip = vec3<f32>(0.0, 0.675, 0.0);
     let uRo = rotX(ro - hip, -bLean) + hip;
     let uRd = rotX(rd, -bLean);
 
-    let neck = vec3<f32>(0.0, 1.38, 0.0);
+    // 1. Head (8x8x8 -> atlas origin 0, 0)
+    let neck = vec3<f32>(0.0, 1.35, 0.0);
     let hRo = rotX(rotY(uRo - neck, -hYaw), -hPitch);
     let hRd = rotX(rotY(uRd, -hYaw), -hPitch);
-    let hH = intersectBox(hRo, hRd, vec3<f32>(-0.22, 0.0, -0.22), vec3<f32>(0.22, 0.44, 0.22));
+    let hMin = vec3<f32>(-0.225, 0.0, -0.225);
+    let hMax = vec3<f32>(0.225, 0.45, 0.225);
+    let hH = intersectBox(hRo, hRd, hMin, hMax);
     if (hH.x > 0.0 && hH.x < best.dist) {
         best.hit = true;
         best.dist = hH.x;
         let hp = hRo + hRd * hH.x;
         let ln = hH.yzw;
-        best.normal = rotY(rotZ(rotX(rotX(rotY(rotX(ln, hPitch), hYaw), bLean), bPitch), bRoll), bodyYaw);
-        if (ln.z < -0.5) {
-            best.matId = 1u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
-            best.color = skin;
-        } else if (ln.x < -0.5) {
-            best.matId = 2u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
-            best.color = skin;
-        } else if (ln.x > 0.5) {
-            best.matId = 3u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
-            best.color = skin;
-        } else if (ln.y > 0.5) {
-            best.matId = 4u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((0.22 - hp.z) / 0.44, 0.0, 1.0));
-            best.color = hair;
-        } else {
-            best.matId = 0u;
-            best.color = select(skin, hair, ln.z > 0.5);
-        }
+        best.normal = normalize(rotY(rotZ(rotX(rotX(rotY(rotX(ln, hPitch), hYaw), bLean), bPitch), bRoll), bodyYaw));
+        best.matId = 1u;
+        best.uv = boxSkinUV(hp, ln, hMin, hMax, 0.0, 0.0, 8.0, 8.0, 8.0);
     }
 
-    let tH = intersectBox(uRo, uRd, vec3<f32>(-0.22, 0.72, -0.12), vec3<f32>(0.22, 1.38, 0.12));
+    // 2. Body / Torso (8x12x4 -> atlas origin 16, 16)
+    let tMin = vec3<f32>(-0.225, 0.675, -0.1125);
+    let tMax = vec3<f32>(0.225, 1.35, 0.1125);
+    let tH = intersectBox(uRo, uRd, tMin, tMax);
     if (tH.x > 0.0 && tH.x < best.dist) {
         best.hit = true;
         best.dist = tH.x;
         let hp = uRo + uRd * tH.x;
         let ln = tH.yzw;
-        best.normal = rotY(rotZ(rotX(rotX(ln, bLean), bPitch), bRoll), bodyYaw);
-        if (ln.z < -0.5) {
-            best.matId = 5u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
-        } else if (ln.z > 0.5) {
-            best.matId = 6u;
-            best.uv = vec2<f32>(clamp((hp.x + 0.22) / 0.44, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
-        } else if (ln.x < -0.5) {
-            best.matId = 7u;
-            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
-        } else if (ln.x > 0.5) {
-            best.matId = 8u;
-            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
-        } else {
-            best.matId = 0u;
-        }
-        best.color = shirt;
+        best.normal = normalize(rotY(rotZ(rotX(rotX(ln, bLean), bPitch), bRoll), bodyYaw));
+        best.matId = 1u;
+        best.uv = boxSkinUV(hp, ln, tMin, tMax, 16.0, 16.0, 8.0, 12.0, 4.0);
     }
 
+    // 3. Arms (4x12x4 -> Right Arm: 40, 16 | Left Arm: 32, 48)
+    let aMin = vec3<f32>(-0.1125, -0.5625, -0.1125);
+    let aMax = vec3<f32>(0.1125, 0.1125, 0.1125);
     for (var s = 0; s < 2; s++) {
         let side = select(-1.0, 1.0, s == 1);
         let aP = select(lAP, rAP, s == 1);
         let aS = select(lAS, rAS, s == 1);
-        let piv = vec3<f32>(side * 0.33, 1.34, 0.0);
+        let piv = vec3<f32>(side * 0.3375, 1.2375, 0.0);
         let aRo = rotX(rotZ(uRo - piv, -aS), aP);
         let aRd = rotX(rotZ(uRd, -aS), aP);
-        let aH = intersectBox(aRo, aRd, vec3<f32>(-0.11, -0.62, -0.11), vec3<f32>(0.11, 0.04, 0.11));
+        let aH = intersectBox(aRo, aRd, aMin, aMax);
         if (aH.x > 0.0 && aH.x < best.dist) {
             best.hit = true;
             best.dist = aH.x;
-            best.matId = 0u;
             let hp = aRo + aRd * aH.x;
-            best.normal = rotY(rotZ(rotX(rotX(rotZ(rotX(aH.yzw, -aP), aS), bLean), bPitch), bRoll), bodyYaw);
-            best.color = select(skin, shirt, hp.y > -0.2);
+            let ln = aH.yzw;
+            best.normal = normalize(rotY(rotZ(rotX(rotX(rotZ(rotX(ln, -aP), aS), bLean), bPitch), bRoll), bodyYaw));
+            best.matId = 1u;
+            let ox = select(32.0, 40.0, s == 1);
+            let oy = select(48.0, 16.0, s == 1);
+            best.uv = boxSkinUV(hp, ln, aMin, aMax, ox, oy, 4.0, 12.0, 4.0);
         }
     }
 
+    // 4. Legs (4x12x4 -> Right Leg: 0, 16 | Left Leg: 16, 48)
+    let lMin = vec3<f32>(-0.1125, -0.675, -0.1125);
+    let lMax = vec3<f32>(0.1125, 0.0, 0.1125);
     for (var s = 0; s < 2; s++) {
         let side = select(-1.0, 1.0, s == 1);
         let lA = select(select(-sw, sw, s == 1), -1.42, inBoat);
-        let piv = vec3<f32>(side * 0.11, 0.72, 0.0);
+        let piv = vec3<f32>(side * 0.1125, 0.675, 0.0);
         let lRo = rotX(ro - piv, lA);
         let lRd = rotX(rd, lA);
-        let lH = intersectBox(lRo, lRd, vec3<f32>(-0.11, -0.72, -0.11), vec3<f32>(0.11, 0.0, 0.11));
+        let lH = intersectBox(lRo, lRd, lMin, lMax);
         if (lH.x > 0.0 && lH.x < best.dist) {
             best.hit = true;
             best.dist = lH.x;
-            best.matId = 0u;
             let hp = lRo + lRd * lH.x;
-            best.normal = rotY(rotZ(rotX(rotX(lH.yzw, -lA), bPitch), bRoll), bodyYaw);
-            best.color = select(pants, shoe, hp.y < -0.58);
+            let ln = lH.yzw;
+            best.normal = normalize(rotY(rotZ(rotX(rotX(ln, -lA), bPitch), bRoll), bodyYaw));
+            best.matId = 1u;
+            let ox = select(16.0, 0.0, s == 1);
+            let oy = select(48.0, 16.0, s == 1);
+            best.uv = boxSkinUV(hp, ln, lMin, lMax, ox, oy, 4.0, 12.0, 4.0);
         }
     }
 
@@ -161,49 +183,38 @@ fn shadeSteve(sh: SteveHit, rd: vec3<f32>) -> vec3<f32> {
     let flash = u.weather.z;
     let wet = u.wetData.x;
 
-    var alb = srgbToLinear(sh.color);
-    var n = sh.normal;
-    var ao = 1.0;
-    var rough = 0.78;
-    var met = 0.0;
+    // Keep mip crisp so 64x64 atlas islands never bleed into neighbors
+    let mip = clamp(log2(max(sh.dist * 0.12, 1.0)), 0.0, 2.0);
+    var alb = srgbToLinear(textureSampleLevel(texArray, texSampler, sh.uv, 13, mip).rgb);
+    let nM = textureSampleLevel(texArray, texSampler, sh.uv, 14, mip).rgb;
+    let pb = textureSampleLevel(texArray, texSampler, sh.uv, 15, mip);
 
-    if (sh.matId != 0u) {
-        let inB = u.boatState.x > 0.5;
-        let bYaw = select(u.playerPos.w, u.boatPos.w, inB);
-        let hYaw = bYaw + u.playerAnim.z;
-        let hP = u.playerAnim.w;
+    let ao = mix(0.45, 1.0, pb.r);
+    var rough = clamp(pb.g, 0.12, 0.96);
+    let met = pb.b;
 
-        var aL = 13; var nL = 14; var pL = 15;
-        if (sh.matId == 2u || sh.matId == 3u) { aL = 16; nL = 17; pL = 18; }
-        else if (sh.matId == 4u) { aL = 19; nL = 20; pL = 21; }
-        else if (sh.matId == 5u) { aL = 22; nL = 23; pL = 24; }
-        else if (sh.matId == 6u) { aL = 25; nL = 26; pL = 27; }
-        else if (sh.matId == 7u || sh.matId == 8u) { aL = 28; nL = 29; pL = 30; }
-
-        alb = srgbToLinear(sampleTexRGBA(sh.uv, aL, sh.dist, 1.5).rgb);
-        let nM = sampleTexRGBA(sh.uv, nL, sh.dist, 1.5).rgb;
-        let pb = sampleTexRGBA(sh.uv, pL, sh.dist, 1.5);
-        ao = mix(0.45, 1.0, pb.r);
-        rough = clamp(pb.g, 0.12, 0.96);
-        met = pb.b;
-
-        let nStr = mix(0.35, 0.85, 1.0 - smoothstep(1.0, 12.0, sh.dist));
-        let tn = (nM * 2.0 - 1.0) * vec3<f32>(nStr, nStr, 1.0);
-        if (sh.matId == 1u)      { n = rotY(rotX(normalize(vec3<f32>(-tn.x, tn.y, -tn.z)), hP), hYaw); }
-        else if (sh.matId == 2u) { n = rotY(rotX(normalize(vec3<f32>(-tn.z, tn.y, -tn.x)), hP), hYaw); }
-        else if (sh.matId == 3u) { n = rotY(rotX(normalize(vec3<f32>(tn.z, tn.y, -tn.x)), hP), hYaw); }
-        else if (sh.matId == 4u) { n = rotY(rotX(normalize(vec3<f32>(-tn.x, tn.z, tn.y)), hP), hYaw); }
-        else if (sh.matId == 5u) { n = rotY(normalize(vec3<f32>(-tn.x, tn.y, -tn.z)), bYaw); }
-        else if (sh.matId == 6u) { n = rotY(normalize(vec3<f32>(tn.x, tn.y, tn.z)), bYaw); }
-        else if (sh.matId == 7u) { n = rotY(normalize(vec3<f32>(-tn.z, tn.y, -tn.x)), bYaw); }
-        else                     { n = rotY(normalize(vec3<f32>(tn.z, tn.y, -tn.x)), bYaw); }
+    // World-space TBN aligned to Steve's facing direction & face normal
+    let inB = u.boatState.x > 0.5;
+    let bYaw = select(u.playerPos.w, u.boatPos.w, inB);
+    let geoN = normalize(sh.normal);
+    var T = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(geoN.y) < 0.92) {
+        T = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), geoN));
+    } else {
+        let bFwd = rotY(vec3<f32>(0.0, 0.0, -1.0), bYaw);
+        T = normalize(cross(geoN, bFwd));
     }
+    let B = normalize(cross(geoN, T));
+
+    let nStr = mix(0.30, 0.82, 1.0 - smoothstep(1.0, 12.0, sh.dist));
+    let tn = (nM * 2.0 - 1.0) * vec3<f32>(nStr, nStr, 1.0);
+    let n = normalize(T * tn.x + B * tn.y + geoN * tn.z);
 
     alb = mix(alb, pow(max(alb, vec3<f32>(0.001)), vec3<f32>(1.12)) * 0.72, wet * 0.65);
     rough = mix(rough, 0.22, wet * 0.7);
 
     let ndl = max(dot(n, sunDir), 0.0);
-    let shd = select(1.0, traceShadow(sh.hitPos + sh.normal * 0.02, sunDir, false), ndl > 0.01 && overcast < 0.88);
+    let shd = select(1.0, traceShadow(sh.hitPos + geoN * 0.02, sunDir, false), ndl > 0.01 && overcast < 0.88);
     let V = -rd;
     let H = normalize(sunDir + V);
     let ndv = max(dot(n, V), 0.001);
