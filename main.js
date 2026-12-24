@@ -1,7 +1,8 @@
-// main.js — WebGPU initialization, modular shader assembly, nested asset paths, solid boat collision & main game loop
+// @ts-nocheck
+// main.js — WebGPU initialization, live diagnostic logging, modular shader assembly & main game loop
 
 import {
-    WX, WY, WZ, WATER_Y, MAX_RIPPLES,
+    WX, WZ, WATER_Y, MAX_RIPPLES,
     withTimeout, isSolidAt, collidesPlayer, buildVoxelWorld
 } from "./world.js";
 import { StormWaterAudioEngine } from "./audio.js";
@@ -19,6 +20,10 @@ const texStatus = document.getElementById("texStatus");
 const audioStatus = document.getElementById("audioStatus");
 const weatherStatus = document.getElementById("weatherStatus");
 const thunderBtn = document.getElementById("thunderBtn");
+
+const logLoad = (msg, type = "info") => {
+    if (window.__logLoad) window.__logLoad(msg, type);
+};
 
 const FALLBACK_BOAT_WGSL = /* wgsl */ `
 struct BoatHit { hit: bool, dist: f32, normal: vec3<f32>, hitPos: vec3<f32>, partId: u32, localPos: vec3<f32> };
@@ -267,19 +272,23 @@ ${boatWgsl}
 }
 
 async function start() {
+    logLoad("Initializing WebGPU...", "title");
+    logLoad("Requesting WebGPU adapter & device...");
     if (!navigator.gpu) throw new Error("WebGPU is unavailable in this browser.");
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No compatible WebGPU adapter found.");
     const device = await adapter.requestDevice();
     const context = canvas.getContext("webgpu");
     if (!context) throw new Error("Unable to create WebGPU canvas context.");
+    logLoad("WebGPU device ready", "ok");
 
     const format = navigator.gpu.getPreferredCanvasFormat();
     let deviceLost = false;
     device.lost.then((info) => {
         deviceLost = true;
         loading.style.display = "flex";
-        loading.textContent = "GPU device lost: " + (info.message || "Unknown");
+        logLoad("GPU Device Lost", "title");
+        logLoad("GPU device lost: " + (info.message || "Unknown"), "err");
     });
 
     const configureCanvas = () => context.configure({ device, format, alphaMode: "opaque" });
@@ -287,30 +296,45 @@ async function start() {
 
     const stormAudio = new StormWaterAudioEngine();
 
-    loading.textContent = "Loading boat.js...";
+    logLoad("Loading boat.js...", "title");
+    logLoad("Importing assets/models/entity/boat/boat.js...");
     const boatMod = await withTimeout(
-        import("./assets/models/entity/boat/boat.js").catch((e) => { console.warn("boat.js import error:", e); return null; }),
+        import("./assets/models/entity/boat/boat.js").catch((e) => {
+            logLoad("boat.js import error: " + e.message, "warn");
+            return null;
+        }),
         4000,
         null
     );
+    logLoad(boatMod ? "boat.js loaded" : "boat.js missing/timed out (using fallback)", boatMod ? "ok" : "warn");
     const boatWgslCode = boatMod?.BOAT_WGSL_CODE || FALLBACK_BOAT_WGSL;
 
+    logLoad("Building PBR Texture Array...", "title");
     let texInfo = null;
     try {
         texInfo = await withTimeout(
-            buildTextureArray(device, (msg) => { loading.textContent = msg; }),
-            12000,
+            buildTextureArray(device, (msg) => {
+                logLoad(msg, "title");
+                logLoad(msg);
+            }),
+            15000,
             null
         );
     } catch (e) {
-        console.warn("Texture array error:", e);
+        logLoad("Texture array error: " + e.message, "err");
     }
     if (!texInfo) {
-        loading.style.display = "none";
         throw new Error("Texture array timed out or failed to build.");
     }
+    logLoad(`Textures ready: ${texInfo.loadedFiles}/${texInfo.totalFiles} (${texInfo.texSize}px)`, "ok");
 
-    await withTimeout(stormAudio.preloadAll().catch((e) => console.warn("Audio preload error:", e)), 5000, null);
+    logLoad("Preloading spatial audio...", "title");
+    await withTimeout(
+        stormAudio.preloadAll().catch((e) => logLoad("Audio preload error: " + e.message, "warn")),
+        5000,
+        null
+    );
+    logLoad(`Audio buffers: ${stormAudio.rainBufs.length} rain, ${stormAudio.thunderBufs.length} thunder, ${stormAudio.wanderBufs.length} wander, ${stormAudio.throughBufs.length} through`, "ok");
 
     const { texArray, loadedFiles, totalFiles, texSize } = texInfo;
     const texMipBias = texSize >= 1024 ? 1 : 0;
@@ -327,6 +351,7 @@ async function start() {
         addressModeV: "repeat"
     });
 
+    logLoad("Generating voxel world...", "title");
     const { worldPacked, topYPacked } = buildVoxelWorld();
     const worldBuffer = device.createBuffer({
         label: "Voxel World Buffer",
@@ -341,14 +366,17 @@ async function start() {
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
     device.queue.writeBuffer(topYBuffer, 0, topYPacked);
+    logLoad("Voxel world buffers uploaded", "ok");
 
+    logLoad("Compiling WGSL shaders...", "title");
     const module = device.createShaderModule({
         label: "Steve + Boat + Real Water Shader",
         code: buildCombinedShader(boatWgslCode)
     });
     const comp = await module.getCompilationInfo();
     const errs = comp.messages.filter((m) => m.type === "error");
-    if (errs.length) throw new Error(errs.map((m) => `Line ${m.lineNum}: ${m.message}`).join("\n"));
+    if (errs.length) throw new Error(errs.map((m) => `WGSL Line ${m.lineNum}: ${m.message}`).join("\n"));
+    logLoad("WGSL shader compiled cleanly", "ok");
 
     const bindGroupLayout = device.createBindGroupLayout({
         label: "Raymarch BindGroupLayout",
@@ -361,6 +389,7 @@ async function start() {
         ]
     });
 
+    logLoad("Creating render pipeline...", "title");
     const pipeline = await device.createRenderPipelineAsync({
         label: "Steve + Boat + Real Water Pipeline",
         layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
@@ -369,6 +398,7 @@ async function start() {
         primitive: { topology: "triangle-list" },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "always" }
     });
+    logLoad("Render pipeline ready", "ok");
 
     const uniformBuffer = device.createBuffer({
         label: "Scene Uniforms",
@@ -592,5 +622,6 @@ async function start() {
 start().catch((err) => {
     console.error(err);
     loading.style.display = "flex";
-    loading.textContent = "WebGPU initialization failed\n\n" + err.message;
+    logLoad("WebGPU Initialization Failed", "title");
+    logLoad(err && err.stack ? err.stack : String(err), "err");
 });
