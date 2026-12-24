@@ -1,5 +1,5 @@
 // @ts-nocheck
-// main.js — WebGPU initialization, live diagnostic logging, modular shader assembly & rasterized Boat + Steve passes
+// main.js - WebGPU initialization, live diagnostic logging, modular shader assembly & rasterized Boat + Steve passes
 
 import {
     WX, WZ, WATER_Y, MAX_RIPPLES,
@@ -26,23 +26,44 @@ const logLoad = (msg, type = "info") => {
 };
 
 const FALLBACK_BOAT_WGSL = /* wgsl */ `
-struct BoatHit { hit: bool, dist: f32, normal: vec3<f32>, hitPos: vec3<f32>, partId: u32, localPos: vec3<f32> };
+struct BoatHit {
+    hit: bool,
+    dist: f32,
+    normal: vec3<f32>,
+    hitPos: vec3<f32>,
+    partId: u32,
+    localPos: vec3<f32>,
+};
 fn traceBoat(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> BoatHit {
-    var best: BoatHit; best.hit = false; best.dist = 1e6; best.normal = vec3<f32>(0.0, 1.0, 0.0);
-    best.hitPos = roWorld; best.partId = 0u; best.localPos = vec3<f32>(0.0);
+    var best: BoatHit;
+    best.hit = false;
+    best.dist = 1e6;
+    best.normal = vec3<f32>(0.0, 1.0, 0.0);
+    best.hitPos = roWorld;
+    best.partId = 0u;
+    best.localPos = vec3<f32>(0.0);
     return best;
 }
-fn shadeBoat(bh: BoatHit, rd: vec3<f32>, applyAirFog: bool) -> vec3<f32> { return vec3<f32>(0.0); }
+fn shadeBoat(bh: BoatHit, rd: vec3<f32>, applyAirFog: bool) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
 `;
 
 function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.5, startYaw = 1.55, isSolidAt, spawnRipple, stormAudio }) {
     let bx = startX, by = WATER_Y - 0.14, bz = startZ, boatYaw = startYaw, speed = 0, turnVel = 0, inBoat = false;
-    function seat() { return { seatX: bx + Math.sin(boatYaw) * 0.12, seatY: by + 0.36, seatZ: bz + Math.cos(boatYaw) * 0.12 }; }
+    function seat() {
+        return {
+            seatX: bx + Math.sin(boatYaw) * 0.12,
+            seatY: by + 0.36,
+            seatZ: bz + Math.cos(boatYaw) * 0.12
+        };
+    }
     return {
         update(dt, tSec, { px, pz, moveX, moveY }) {
             const prevYaw = boatYaw;
             if (inBoat) {
-                const mF = Math.max(-1, Math.min(1, -moveY)), mT = Math.max(-1, Math.min(1, moveX));
+                const mF = Math.max(-1, Math.min(1, -moveY));
+                const mT = Math.max(-1, Math.min(1, moveX));
                 turnVel += (-mT * 1.95 - turnVel) * (1 - Math.exp(-7.5 * dt));
                 boatYaw += turnVel * dt;
                 speed += (mF * (mF >= 0 ? 5.4 : 2.4) - speed) * (1 - Math.exp(-3.0 * dt));
@@ -57,11 +78,15 @@ function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.
             by = WATER_Y - 0.14 + Math.sin(tSec * 1.6) * 0.03;
             const s = seat();
             return {
-                bx, by, bz, boatYaw, pitch: 0, roll: 0, paddleEquip: inBoat ? 1 : 0, rowPhase: tSec * 5,
-                leftSweep: 0, rightSweep: 0, leftDip: 0, rightDip: 0, inBoat,
+                bx, by, bz, boatYaw, pitch: 0, roll: 0,
+                paddleEquip: inBoat ? 1 : 0, rowPhase: tSec * 5,
+                leftSweep: 0, rightSweep: 0, leftDip: 0, rightDip: 0,
+                inBoat,
                 canBoard: !inBoat && Math.hypot(px - bx, pz - bz) < 4.2,
                 bodyLean: 0, grabReach: 0, hideWgslBoat: 0,
-                seatX: s.seatX, seatY: s.seatY, seatZ: s.seatZ, turnDelta: boatYaw - prevYaw, speed
+                meshReady: false, texReady: false,
+                seatX: s.seatX, seatY: s.seatY, seatZ: s.seatZ,
+                turnDelta: boatYaw - prevYaw, speed
             };
         },
         resolvePlayerCollision(px, py, pz) {
@@ -70,15 +95,32 @@ function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.
         toggleBoard({ px, pz }) {
             if (!inBoat) {
                 if (Math.hypot(px - bx, pz - bz) > 4.6) return null;
-                inBoat = true; spawnRipple?.(bx, bz, 1.25); stormAudio?.playWadingStep?.(false);
+                inBoat = true;
+                spawnRipple?.(bx, bz, 1.25);
+                stormAudio?.playWadingStep?.(false);
                 const s = seat();
                 return { boarded: true, px: s.seatX, py: s.seatY, pz: s.seatZ, vy: 0, playerYaw: boatYaw, boatYaw };
             }
-            inBoat = false; spawnRipple?.(bx, bz, 1.1);
-            return { boarded: false, px: bx - Math.sin(boatYaw) * 1.5, py: WATER_Y + 0.15, pz: bz - Math.cos(boatYaw) * 1.5, vy: 3.4, playerYaw: boatYaw, boatYaw };
+            inBoat = false;
+            spawnRipple?.(bx, bz, 1.1);
+            return {
+                boarded: false,
+                px: bx - Math.sin(boatYaw) * 1.5,
+                py: WATER_Y + 0.15,
+                pz: bz - Math.cos(boatYaw) * 1.5,
+                vy: 3.4,
+                playerYaw: boatYaw,
+                boatYaw
+            };
         },
         renderRasterPass() {},
-        getRenderState() { return { bx, by, bz, boatYaw, speed, inBoat, canBoard: false, paddleEquip: inBoat ? 1 : 0, hideWgslBoat: 0 }; },
+        getRenderState() {
+            return {
+                bx, by, bz, boatYaw, speed, inBoat, canBoard: false,
+                paddleEquip: inBoat ? 1 : 0, hideWgslBoat: 0,
+                meshReady: false, texReady: false
+            };
+        },
         resize() {}
     };
 }
@@ -133,18 +175,45 @@ fn getTopY(x: i32, z: i32) -> i32 {
     let i = u32(x + z * WX);
     return i32((topYData[i >> 2u] >> ((i & 3u) * 8u)) & 255u);
 }
-fn hash11(p: f32) -> f32 { var x = fract(p * 0.1031); x = x * (x + 33.33); x = x * (x + x); return fract(x); }
-fn hash21(p: vec2<f32>) -> f32 { var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031); q = q + dot(q, q.yzx + vec3<f32>(33.33)); return fract((q.x + q.y) * q.z); }
+fn hash11(p: f32) -> f32 {
+    var x = fract(p * 0.1031);
+    x = x * (x + 33.33);
+    x = x * (x + x);
+    return fract(x);
+}
+fn hash21(p: vec2<f32>) -> f32 {
+    var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    q = q + dot(q, q.yzx + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z);
+}
 fn noise2(p: vec2<f32>) -> f32 {
     let i = floor(p); let f = fract(p);
     let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    return mix(mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), s.x), mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), s.x), s.y);
+    return mix(
+        mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), s.x),
+        mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), s.x),
+        s.y
+    );
 }
-fn rotY(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
-fn rotX(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
-fn rotZ(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
-fn rot2(p: vec2<f32>, a: f32) -> vec2<f32> { let c = cos(a); let s = sin(a); return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c); }
-fn srgbToLinear(c: vec3<f32>) -> vec3<f32> { return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2)); }
+fn rotY(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a); let s = sin(a);
+    return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+fn rotX(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a); let s = sin(a);
+    return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+fn rotZ(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a); let s = sin(a);
+    return vec3<f32>(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+fn rot2(p: vec2<f32>, a: f32) -> vec2<f32> {
+    let c = cos(a); let s = sin(a);
+    return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
 fn sampleTexRGBA(uv: vec2<f32>, layer: i32, dist: f32, uvScale: f32) -> vec4<f32> {
     return textureSampleLevel(texArray, texSampler, uv, layer, clamp(log2(max(dist * 0.28 * uvScale, 1.0)), 0.0, 6.5));
 }
@@ -206,7 +275,6 @@ ${boatWgsl}
     let solidHit = traceVoxelsPrimary(ro, rd, select(68, select(84, 100, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
-    // Skip raymarch Steve on primary rays once steve_mesh.json raster pass is active (u.boatState.w > 0.5)
     if (u.camPos.w < 0.5 && u.boatState.w < 0.5 && rayNearSteve(ro, rd)) {
         steveHit = traceSteve(ro, rd);
     }
@@ -244,7 +312,10 @@ ${boatWgsl}
         else if (bestK == 2u) { col = shadeSteve(steveHit, rd); }
         else if (bestK == 1u) {
             col = shadeSolidPrimary(solidHit, rd, !under && !solidHit.isPuddle);
-            if (!under && solidHit.isPuddle) { col = applyFurrowWater(solidHit, rd, col); surfD = solidHit.puddleT; }
+            if (!under && solidHit.isPuddle) {
+                col = applyFurrowWater(solidHit, rd, col);
+                surfD = solidHit.puddleT;
+            }
         } else if (!under) { col = renderSkyVolumetric(rd); }
         if (under && bestK != 0u) { col = applyBeerLambert(col, bestD); }
     }
@@ -308,7 +379,7 @@ async function start() {
         null
     );
     logLoad(boatMod ? "boat.js loaded" : "boat.js missing/timed out (using fallback)", boatMod ? "ok" : "warn");
-    const boatWgslCode = boatMod?.BOAT_WGSL_CODE || FALLBACK_BOAT_WGSL;
+    const boatWgslCode = (boatMod && boatMod.BOAT_WGSL_CODE) || FALLBACK_BOAT_WGSL;
 
     logLoad("Building PBR Texture Array...", "title");
     let texInfo = null;
@@ -327,7 +398,7 @@ async function start() {
     if (!texInfo) {
         throw new Error("Texture array timed out or failed to build.");
     }
-    logLoad(`Textures ready: ${texInfo.loadedFiles}/${texInfo.totalFiles} (${texInfo.texSize}px)`, "ok");
+    logLoad("Textures ready: " + texInfo.loadedFiles + "/" + texInfo.totalFiles + " (" + texInfo.texSize + "px)", "ok");
 
     logLoad("Preloading spatial audio...", "title");
     await withTimeout(
@@ -335,14 +406,27 @@ async function start() {
         5000,
         null
     );
-    logLoad(`Audio buffers: ${stormAudio.rainBufs.length} rain, ${stormAudio.thunderBufs.length} thunder, ${stormAudio.wanderBufs.length} wander, ${stormAudio.throughBufs.length} through`, "ok");
+    logLoad(
+        "Audio buffers: " + stormAudio.rainBufs.length + " rain, " +
+        stormAudio.thunderBufs.length + " thunder, " +
+        stormAudio.wanderBufs.length + " wander, " +
+        stormAudio.throughBufs.length + " through",
+        "ok"
+    );
 
     const { texArray, loadedFiles, totalFiles, texSize } = texInfo;
     const texMipBias = texSize >= 1024 ? 1 : 0;
-    texStatus.textContent = `OG PBR: ${loadedFiles}/${totalFiles} (${texSize}px +mesh)`;
+    texStatus.textContent = "PBR:" + loadedFiles + "/" + totalFiles + " | Boat:-- | Steve:--";
     texStatus.style.color = loadedFiles > 0 ? "#8aff81" : "#ffaa66";
-    audioStatus.textContent = `SFX: ${stormAudio.rainBufs.length}r ${stormAudio.thunderBufs.length}th ${stormAudio.wanderBufs.length}w ${stormAudio.throughBufs.length}t`;
-    audioStatus.style.color = (stormAudio.rainBufs.length + stormAudio.thunderBufs.length + stormAudio.wanderBufs.length) > 0 ? "#8aff81" : "#ffaa66";
+    audioStatus.textContent =
+        "SFX: " + stormAudio.rainBufs.length + "r " +
+        stormAudio.thunderBufs.length + "th " +
+        stormAudio.wanderBufs.length + "w " +
+        stormAudio.throughBufs.length + "t";
+    audioStatus.style.color =
+        (stormAudio.rainBufs.length + stormAudio.thunderBufs.length + stormAudio.wanderBufs.length) > 0
+            ? "#8aff81"
+            : "#ffaa66";
 
     const sampler = device.createSampler({
         magFilter: "linear",
@@ -376,7 +460,9 @@ async function start() {
     });
     const comp = await module.getCompilationInfo();
     const errs = comp.messages.filter((m) => m.type === "error");
-    if (errs.length) throw new Error(errs.map((m) => `WGSL Line ${m.lineNum}: ${m.message}`).join("\n"));
+    if (errs.length) {
+        throw new Error(errs.map((m) => "WGSL Line " + m.lineNum + ": " + m.message).join("\n"));
+    }
     logLoad("WGSL shader compiled cleanly", "ok");
 
     const bindGroupLayout = device.createBindGroupLayout({
@@ -438,7 +524,7 @@ async function start() {
     const waterSys = createWaterSystem({ MAX_RIPPLES, WATER_Y });
     const envSys = createEnvironmentSystem({ stormAudio, WATER_Y, thunderBtn });
 
-    const boatFactory = boatMod?.createBoatSystem || createFallbackBoatSystem;
+    const boatFactory = (boatMod && boatMod.createBoatSystem) || createFallbackBoatSystem;
     const boatSys = boatFactory({
         device, format, WATER_Y, WX, WZ,
         startX: 69.2, startZ: 69.5, startYaw: 1.55,
@@ -492,7 +578,10 @@ async function start() {
             return Boolean(bs.canBoard || bs.inBoat);
         },
         onTapWater: (cx, cy) => {
-            waterSys.triggerTapWater(cx, cy, canvas.getBoundingClientRect(), getCurrentCam(), steveSys.getState().py, stormAudio);
+            waterSys.triggerTapWater(
+                cx, cy, canvas.getBoundingClientRect(),
+                getCurrentCam(), steveSys.getState().py, stormAudio
+            );
         },
         onCameraDrag: () => steveSys.resetHeadFacingUser(),
         onQualityChange: () => resize()
@@ -561,18 +650,54 @@ async function start() {
         const activeCount = waterSys.packActiveRipples(uniforms, 48, currentTime, cam);
         const preset = controls.getQualityPreset();
 
-        uniforms[0] = canvas.width;  uniforms[1] = canvas.height; uniforms[2] = currentTime;    uniforms[3] = wavesEnabled ? 1 : 0;
-        uniforms[4] = cam.x;         uniforms[5] = cam.y;         uniforms[6] = cam.z;          uniforms[7] = controls.getViewMode() === 2 ? 1 : 0;
-        uniforms[8] = cam.lookYaw;   uniforms[9] = cam.lookPitch; uniforms[10] = preset.qLevel; uniforms[11] = activeCount;
-        uniforms[12] = st.px;        uniforms[13] = st.py;        uniforms[14] = st.pz;         uniforms[15] = st.playerYaw;
-        uniforms[16] = st.walkPhase; uniforms[17] = st.walkSpeed; uniforms[18] = steveRes.headRelYaw; uniforms[19] = st.headPitch;
-        uniforms[20] = env.rainAmount; uniforms[21] = env.unifiedFill; uniforms[22] = env.flash; uniforms[23] = env.bolt;
-        uniforms[24] = env.boltAzimuth; uniforms[25] = env.boltSeed; uniforms[26] = env.stormDark; uniforms[27] = env.boltAge;
-        uniforms[28] = env.surfaceWetness; uniforms[29] = env.runoffFlow; uniforms[30] = boatInfo.speed || 0; uniforms[31] = texMipBias;
-        uniforms[32] = boatInfo.bx;  uniforms[33] = boatInfo.by;  uniforms[34] = boatInfo.bz;   uniforms[35] = boatInfo.boatYaw;
-        uniforms[36] = boatInfo.pitch; uniforms[37] = boatInfo.roll; uniforms[38] = boatInfo.paddleEquip; uniforms[39] = boatInfo.rowPhase;
-        uniforms[40] = boatInfo.leftSweep; uniforms[41] = boatInfo.rightSweep; uniforms[42] = boatInfo.leftDip; uniforms[43] = boatInfo.rightDip;
-        uniforms[44] = boatInfo.inBoat ? 1 : 0; uniforms[45] = boatInfo.bodyLean; uniforms[46] = boatInfo.grabReach; uniforms[47] = st.meshReady ? 1 : 0;
+        uniforms[0] = canvas.width;
+        uniforms[1] = canvas.height;
+        uniforms[2] = currentTime;
+        uniforms[3] = wavesEnabled ? 1 : 0;
+        uniforms[4] = cam.x;
+        uniforms[5] = cam.y;
+        uniforms[6] = cam.z;
+        uniforms[7] = controls.getViewMode() === 2 ? 1 : 0;
+        uniforms[8] = cam.lookYaw;
+        uniforms[9] = cam.lookPitch;
+        uniforms[10] = preset.qLevel;
+        uniforms[11] = activeCount;
+        uniforms[12] = st.px;
+        uniforms[13] = st.py;
+        uniforms[14] = st.pz;
+        uniforms[15] = st.playerYaw;
+        uniforms[16] = st.walkPhase;
+        uniforms[17] = st.walkSpeed;
+        uniforms[18] = steveRes.headRelYaw;
+        uniforms[19] = st.headPitch;
+        uniforms[20] = env.rainAmount;
+        uniforms[21] = env.unifiedFill;
+        uniforms[22] = env.flash;
+        uniforms[23] = env.bolt;
+        uniforms[24] = env.boltAzimuth;
+        uniforms[25] = env.boltSeed;
+        uniforms[26] = env.stormDark;
+        uniforms[27] = env.boltAge;
+        uniforms[28] = env.surfaceWetness;
+        uniforms[29] = env.runoffFlow;
+        uniforms[30] = boatInfo.speed || 0;
+        uniforms[31] = texMipBias;
+        uniforms[32] = boatInfo.bx;
+        uniforms[33] = boatInfo.by;
+        uniforms[34] = boatInfo.bz;
+        uniforms[35] = boatInfo.boatYaw;
+        uniforms[36] = boatInfo.pitch;
+        uniforms[37] = boatInfo.roll;
+        uniforms[38] = boatInfo.paddleEquip;
+        uniforms[39] = boatInfo.rowPhase;
+        uniforms[40] = boatInfo.leftSweep;
+        uniforms[41] = boatInfo.rightSweep;
+        uniforms[42] = boatInfo.leftDip;
+        uniforms[43] = boatInfo.rightDip;
+        uniforms[44] = boatInfo.inBoat ? 1 : 0;
+        uniforms[45] = boatInfo.bodyLean;
+        uniforms[46] = boatInfo.grabReach;
+        uniforms[47] = st.meshReady ? 1 : 0;
 
         device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
@@ -583,8 +708,15 @@ async function start() {
             const enc = device.createCommandEncoder();
 
             const pass = enc.beginRenderPass({
-                colorAttachments: [{ view: colorView, clearValue: { r: 0.06, g: 0.1, b: 0.16, a: 1 }, loadOp: "clear", storeOp: "store" }],
-                depthStencilAttachment: depthView ? { view: depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" } : undefined
+                colorAttachments: [{
+                    view: colorView,
+                    clearValue: { r: 0.06, g: 0.1, b: 0.16, a: 1 },
+                    loadOp: "clear",
+                    storeOp: "store"
+                }],
+                depthStencilAttachment: depthView
+                    ? { view: depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" }
+                    : undefined
             });
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, bindGroup);
@@ -622,7 +754,10 @@ async function start() {
         const el = now - fpsStart;
         if (el >= 550) {
             const fps = Math.round((frames * 1000) / el);
-            fpsElement.textContent = `FPS: ${fps} (${preset.name})`;
+            fpsElement.textContent = "FPS: " + fps + " (" + preset.name + ")";
+            const bTag = (boatInfo.meshReady ? "M" : "-") + (boatInfo.texReady ? "T" : "-");
+            const sTag = (st.meshReady ? "M" : "-") + (st.pbrMapsLoaded ? "T" : "-");
+            texStatus.textContent = "PBR:" + loadedFiles + "/" + totalFiles + " | Boat:" + bTag + " | Steve:" + sTag;
             weatherStatus.textContent = envSys.getStatusText(boatInfo);
             frames = 0;
             fpsStart = now;
