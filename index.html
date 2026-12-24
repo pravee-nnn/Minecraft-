@@ -1,33 +1,69 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>WebGPU Voxel Water &amp; Boat Engine</title>
-  <link rel="stylesheet" href="./style.css" />
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Voxel World - Steve, Boat &amp; Real Storm Water</title>
+<link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <canvas id="c"></canvas>
+<canvas id="canvas"></canvas>
 
-  <div id="hud">
-    <div id="status">Weather: Clear Cumulus</div>
-    <div id="texStatus">Textures: loading...</div>
-    <div id="audioStatus">Audio: ready on tap</div>
-    <div id="controlsHint">WASD Move · Space Jump/Ascend · Shift Dive · F Board Boat · V POV · R Rain · T Thunder</div>
-  </div>
+<div class="hud">
+    <h1>STEVE + BOAT + STORM</h1>
+    <div class="info">
+        <span id="texStatus">Textures: Loading...</span><br>
+        <span id="audioStatus">Audio: Loading...</span><br>
+        <span id="weatherStatus">Weather: Clear Cumulus</span><br>
+        <span id="fps">FPS: --</span>
+    </div>
+</div>
 
-  <div id="topControls">
-    <button id="rainBtn" type="button">Rain</button>
-    <button id="thunderBtn" type="button">Thunder</button>
-    <button id="boardBtn" type="button">Board Boat</button>
-    <button id="povBtn" type="button">POV: 3rd</button>
-    <button id="wavesBtn" type="button">Waves: ON</button>
-  </div>
+<div class="top-controls">
+    <button id="rainBtn" class="icon-btn" title="Toggle Rain">
+        <svg viewBox="0 0 24 24"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM8 21.5l1.2-2.5h1.6L9.6 21.5H8zm4 1l1.2-2.5h1.6l-1.2 2.5H12zm4-1l1.2-2.5h1.6l-1.2 2.5H16z"/></svg>
+        <span>Rain</span>
+    </button>
+    <button id="thunderBtn" class="icon-btn" title="Toggle Thunderstorm">
+        <svg viewBox="0 0 24 24"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        <span>Thunder</span>
+    </button>
+    <button id="viewBtn" class="active">3rd Back</button>
+    <button id="soundBtn" class="icon-btn active" title="Toggle Audio">
+        <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+    </button>
+    <button id="waves" class="active">Waves</button>
+    <button id="quality" class="active">High</button>
+    <button id="fullscreen">Full</button>
+</div>
 
-  <div id="touchPad" aria-label="Movement Joystick">
-    <div id="touchStick"></div>
-  </div>
+<button id="boardBtn" title="Board or Leave Boat">
+    <svg viewBox="0 0 24 24"><path d="M20 21c-1.39 0-2.78-.47-4-1.32-2.44 1.71-5.56 1.71-8 0C6.78 20.53 5.39 21 4 21H2v-2h2c1.38 0 2.74-.35 4-.99 2.52 1.29 5.48 1.29 8 0 1.26.65 2.62.99 4 .99h2v2h-2zM3.95 19H4c1.6 0 3.02-.88 4-2 .98 1.12 2.4 2 4 2s3.02-.88 4-2c.98 1.12 2.4 2 4 2h.05l1.89-6.68c.08-.26.06-.54-.06-.78s-.34-.42-.6-.5L20 10.62V6c0-1.1-.9-2-2-2h-3V1H9v3H6c-1.1 0-2 .9-2 2v4.62l-1.29.42c-.26.08-.48.26-.6.5s-.15.52-.06.78L3.95 19zM6 6h12v3.97L12 8 6 9.97V6z"/></svg>
+    <span id="boardLabel">Board Boat</span>
+</button>
 
-  <script type="module" src="./main.js"></script>
+<div id="joyBase"><div id="joyKnob"></div></div>
+
+<div class="action-pad">
+    <button id="jumpBtn" class="action-btn" aria-label="Jump / Swim Up">&#9650;</button>
+    <button id="diveBtn" class="action-btn" aria-label="Dive Down">&#9660;</button>
+</div>
+
+<div id="loading">Loading OG PBR Maps, boat_mesh.json &amp; Audio...</div>
+
+<script>
+const loadingEl = document.getElementById("loading");
+window.addEventListener("error", (e) => {
+    loadingEl.style.display = "flex";
+    const file = (e.filename || "unknown").split("/").pop();
+    loadingEl.textContent = `Script error in ${file} (line ${e.lineno}:${e.colno}):\n${e.message}`;
+});
+window.addEventListener("unhandledrejection", (e) => {
+    const r = e.reason;
+    loadingEl.style.display = "flex";
+    loadingEl.textContent = "Promise error:\n" + (r && r.stack ? r.stack : (r && r.message ? r.message : String(r || "unknown")));
+});
+</script>
+<script type="module" src="./main.js"></script>
 </body>
 </html>
