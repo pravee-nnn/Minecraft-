@@ -1,4 +1,7 @@
+// @ts-nocheck
 // assets/models/entity/boat/boat.js — boat.png only, no foam, wet wood & inner bilge-water realism, wave buoyancy, solid collision & stow/grab animation
+
+import { withTimeout } from "../../../../world.js";
 
 export const BOAT_WGSL_CODE = /* wgsl */ `
 struct BoatHit {
@@ -32,8 +35,8 @@ struct BoatPassUniforms {
     model: mat4x4<f32>,
     camPos: vec4<f32>,
     sunDir: vec4<f32>,
-    weather: vec4<f32>,   // x=rain, y=fill/puddle, z=flash, w=bolt
-    waterInfo: vec4<f32>, // x=waterY, y=wetness, z=stormDark, w=underCam
+    weather: vec4<f32>,
+    waterInfo: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> bp: BoatPassUniforms;
@@ -98,12 +101,10 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
 
     var alb = pow(max(texel.rgb, vec3<f32>(0.001)), vec3<f32>(2.2));
 
-    // Waterline soak + rain wetness on boat planks
     let waterlineWet = 1.0 - smoothstep(waterY - 0.04, waterY + 0.34, in.worldPos.y);
     let rainWet = wet * mix(0.45, 0.92, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
     let wMix = clamp(max(waterlineWet, rainWet), 0.0, 1.0);
 
-    // Inner bilge water / rain-pooled water resting along the lower hull floor
     let floorMask = (1.0 - smoothstep(0.02, 0.20, in.localPos.y)) * smoothstep(-0.08, 0.04, in.localPos.y);
     let bilgePool = clamp(floorMask * (0.48 + rain * 0.42 + puddle * 0.32 + wet * 0.22), 0.0, 0.92);
 
@@ -112,7 +113,6 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
         alb = mix(alb, pow(max(alb, vec3<f32>(0.0005)), vec3<f32>(1.15)) * 0.54, wMix);
     }
 
-    // Cavity AO inside the boat cabin
     let cabinAO = mix(0.72, 1.0, smoothstep(-0.05, 0.48, in.localPos.y));
 
     let H = normalize(sunDir + V);
@@ -129,7 +129,6 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
         vec3<f32>(0.78, 0.84, 1.15) * flash * 0.92 * cabinAO
     ) + vec3<f32>(1.0, 0.96, 0.88) * sunSpec;
 
-    // Sky/cloud reflection on wet boat planks + standing inner bilge water
     let R = reflect(-V, n);
     let skyRefl = evalBoatSkyRefl(R, overcast, flash);
     let fresnel = 0.025 + 0.85 * pow(max(1.0 - ndv, 0.0), 4.5);
@@ -483,7 +482,7 @@ export function createBoatSystem({
                 depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
             });
         } catch (err) {
-            console.warn("Boat pipeline init failed:", err);
+            window.__logLoad?.(`Boat pipeline init failed: ${err.message}`, "err");
             return;
         }
 
@@ -496,9 +495,10 @@ export function createBoatSystem({
             ];
             for (const p of candidates) {
                 try {
-                    const res = await fetch(p);
-                    if (!res.ok) continue;
-                    const bmp = await createImageBitmap(await res.blob());
+                    const res = await withTimeout(fetch(p), 2500, null);
+                    if (!res || !res.ok) continue;
+                    const bmp = await withTimeout(createImageBitmap(await res.blob()), 2500, null);
+                    if (!bmp) continue;
                     const tex = device.createTexture({
                         label: "boat.png",
                         size: [bmp.width, bmp.height, 1],
@@ -509,9 +509,11 @@ export function createBoatSystem({
                     bmp.close();
                     boatTexView = tex.createView();
                     rebuildBindGroups();
+                    window.__logLoad?.(`Loaded boat texture: ${p}`, "ok");
                     return;
                 } catch {}
             }
+            window.__logLoad?.("boat.png not found in assets/textures/entity/boat/", "warn");
         })();
 
         const meshPromise = (async () => {
@@ -523,8 +525,8 @@ export function createBoatSystem({
             ];
             for (const p of meshCandidates) {
                 try {
-                    const res = await fetch(p);
-                    if (!res.ok) continue;
+                    const res = await withTimeout(fetch(p), 2500, null);
+                    if (!res || !res.ok) continue;
                     const data = await res.json();
                     if (!data?.groups) continue;
 
@@ -582,11 +584,13 @@ export function createBoatSystem({
                     }
 
                     meshReady = Boolean(groupsData.hull.buffer);
+                    window.__logLoad?.(`Loaded boat mesh: ${p} (${groupsData.hull.count} hull verts)`, "ok");
                     return;
                 } catch (err) {
-                    console.warn("boat_mesh.json failed to load from", p, err);
+                    window.__logLoad?.(`boat_mesh.json error (${p}): ${err.message}`, "warn");
                 }
             }
+            window.__logLoad?.("boat_mesh.json not found", "warn");
         })();
 
         await Promise.all([texPromise, meshPromise]);
@@ -884,27 +888,4 @@ export function createBoatSystem({
         });
         pass.setPipeline(pipeline);
 
-        for (const { grp, bg } of [
-            { grp: groupsData.hull, bg: bindGroups[0] },
-            { grp: groupsData.paddle_left, bg: bindGroups[1] },
-            { grp: groupsData.paddle_right, bg: bindGroups[2] }
-        ]) {
-            if (!grp.buffer || grp.count === 0 || !bg) continue;
-            pass.setBindGroup(0, bg);
-            pass.setVertexBuffer(0, grp.buffer);
-            pass.draw(grp.count);
-        }
-        pass.end();
-    }
-
-    function resize() {}
-
-    return {
-        update,
-        toggleBoard,
-        resolvePlayerCollision,
-        renderRasterPass,
-        getRenderState: () => ({ bx, by, bz, boatYaw, pitch, roll, speed, inBoat, canBoard, paddleEquip, hideWgslBoat: meshReady ? 1 : 0, meshReady }),
-        resize
-    };
-}
+        for (const { grp
