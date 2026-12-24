@@ -36,22 +36,24 @@ export class StormWaterAudioEngine {
             this._buildGraph();
         }
 
+        window.__logLoad?.("Loading audio assets in parallel...");
+
         const loadAny = async (paths) => {
             for (const p of paths) {
                 try {
-                    const res = await withTimeout(fetch(p), 2200, null);
+                    const res = await withTimeout(fetch(p), 2000, null);
                     if (!res || !res.ok) continue;
-                    const arr = await withTimeout(res.arrayBuffer(), 2200, null);
+                    const arr = await withTimeout(res.arrayBuffer(), 2000, null);
                     if (!arr) continue;
-                    const buf = await withTimeout(this.ctx.decodeAudioData(arr), 2200, null);
+                    const buf = await withTimeout(this.ctx.decodeAudioData(arr), 2000, null);
                     if (buf) return buf;
                 } catch {}
             }
             return null;
         };
 
-        const ambPaths = (f) => [`./assets/sounds/ambient/${f}`, `assets/sounds/ambient/${f}`, `./${f}`, f];
-        const wthPaths = (f) => [`./assets/sounds/weather/${f}`, `assets/sounds/weather/${f}`, `./${f}`, f];
+        const ambPaths = (f) => [`./assets/sounds/ambient/${f}`, `./${f}`];
+        const wthPaths = (f) => [`./assets/sounds/weather/${f}`, `./${f}`];
 
         const [waterBed, rainList, thunderList, wanderList, throughList] = await Promise.all([
             loadAny([...ambPaths("water_stereofix.ogg"), ...ambPaths("water.ogg")]),
@@ -66,6 +68,18 @@ export class StormWaterAudioEngine {
         this.thunderBufs = thunderList.filter(Boolean);
         this.wanderBufs = wanderList.filter(Boolean);
         this.throughBufs = throughList.filter(Boolean);
+
+        const totalLoaded =
+            (waterBed ? 1 : 0) +
+            this.rainBufs.length +
+            this.thunderBufs.length +
+            this.wanderBufs.length +
+            this.throughBufs.length;
+
+        window.__logLoad?.(
+            `Audio loaded: bed=${waterBed ? 1 : 0}, rain=${this.rainBufs.length}/3, thunder=${this.thunderBufs.length}/4, wander=${this.wanderBufs.length}/5, through=${this.throughBufs.length}/11`,
+            totalLoaded > 0 ? "ok" : "warn"
+        );
 
         this._startLoops();
     }
@@ -200,7 +214,6 @@ export class StormWaterAudioEngine {
     playThunderPhysics(distMeters = 120, panX = 0, underwater = false) {
         if (this.thunderBufs.length === 0) return;
         const buf = this.thunderBufs[Math.floor(Math.random() * this.thunderBufs.length)];
-        // Speed of sound ~343 m/s (capped for responsive feel)
         const delay = Math.min(1.6, Math.max(0.08, distMeters / 343));
         const atten = Math.max(0.28, 1.0 - distMeters / 420);
         const cutoff = underwater ? 380 : Math.max(1200, 14000 - distMeters * 28);
