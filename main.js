@@ -1,5 +1,5 @@
 // @ts-nocheck
-// main.js — WebGPU initialization, live diagnostic logging, modular shader assembly & main game loop
+// main.js — WebGPU initialization, live diagnostic logging, modular shader assembly & rasterized Boat + Steve passes
 
 import {
     WX, WZ, WATER_Y, MAX_RIPPLES,
@@ -206,7 +206,8 @@ ${boatWgsl}
     let solidHit = traceVoxelsPrimary(ro, rd, select(68, select(84, 100, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
-    if (u.camPos.w < 0.5 && rayNearSteve(ro, rd)) {
+    // Skip raymarch Steve on primary rays once steve_mesh.json raster pass is active (u.boatState.w > 0.5)
+    if (u.camPos.w < 0.5 && u.boatState.w < 0.5 && rayNearSteve(ro, rd)) {
         steveHit = traceSteve(ro, rd);
     }
 
@@ -425,7 +426,7 @@ async function start() {
         sharedDepthW = w;
         sharedDepthH = h;
         sharedDepthTex = device.createTexture({
-            label: "Shared Raymarch + Boat Depth",
+            label: "Shared Raymarch + Entities Depth",
             size: [w, h, 1],
             format: "depth24plus",
             usage: GPUTextureUsage.RENDER_ATTACHMENT
@@ -447,6 +448,7 @@ async function start() {
     });
 
     const steveSys = createSteveSystem({
+        device, format,
         WATER_Y, WX, WZ,
         startX: 72.2, startY: 8.5, startZ: 69.5, startYaw: 1.55,
         collidesPlayer,
@@ -570,7 +572,7 @@ async function start() {
         uniforms[32] = boatInfo.bx;  uniforms[33] = boatInfo.by;  uniforms[34] = boatInfo.bz;   uniforms[35] = boatInfo.boatYaw;
         uniforms[36] = boatInfo.pitch; uniforms[37] = boatInfo.roll; uniforms[38] = boatInfo.paddleEquip; uniforms[39] = boatInfo.rowPhase;
         uniforms[40] = boatInfo.leftSweep; uniforms[41] = boatInfo.rightSweep; uniforms[42] = boatInfo.leftDip; uniforms[43] = boatInfo.rightDip;
-        uniforms[44] = boatInfo.inBoat ? 1 : 0; uniforms[45] = boatInfo.bodyLean; uniforms[46] = boatInfo.grabReach; uniforms[47] = boatInfo.hideWgslBoat || 0;
+        uniforms[44] = boatInfo.inBoat ? 1 : 0; uniforms[45] = boatInfo.bodyLean; uniforms[46] = boatInfo.grabReach; uniforms[47] = st.meshReady ? 1 : 0;
 
         device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
@@ -595,6 +597,19 @@ async function start() {
                 unifiedFill: env.unifiedFill,
                 flash: env.flash,
                 bolt: env.bolt,
+                stormDark: env.stormDark,
+                wetness: env.surfaceWetness,
+                depthView
+            });
+
+            steveSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
+                cam, boatInfo,
+                viewMode: controls.getViewMode(),
+                rainAmount: env.rainAmount,
+                unifiedFill: env.unifiedFill,
+                flash: env.flash,
+                bolt: env.bolt,
+                boltAzimuth: env.boltAzimuth,
                 stormDark: env.stormDark,
                 wetness: env.surfaceWetness,
                 depthView
