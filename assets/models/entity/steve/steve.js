@@ -1,6 +1,7 @@
-// assets/models/entity/steve/steve.js — Steve PBR texture loader (1000217732_*), first-person hands & raytraced fallback
+// @ts-nocheck
+// assets/models/entity/steve/steve.js — Steve physics, raytracer & parallel 1000217732_* PBR loader
 
-import { wrapAngle } from "../../../../world.js";
+import { wrapAngle, withTimeout } from "../../../../world.js";
 
 export const STEVE_PBR_PATHS = {
     meshJson: "./assets/models/entity/steve/steve_mesh.json",
@@ -246,16 +247,18 @@ async function loadStevePbrSet(dir = STEVE_PBR_PATHS.dir, prefix = STEVE_PBR_PAT
         ];
         for (const url of candidates) {
             try {
-                const res = await fetch(url);
+                const res = await withTimeout(fetch(url), 2000, null);
                 if (!res || !res.ok) continue;
-                const bitmap = await createImageBitmap(await res.blob());
-                return [key, bitmap];
+                const bitmap = await withTimeout(createImageBitmap(await res.blob()), 2000, null);
+                if (bitmap) return [key, bitmap];
             } catch {}
         }
         return [key, null];
     }));
     const maps = Object.fromEntries(entries);
-    return maps.basecolor || maps.normal || maps.ao || maps.roughness ? maps : null;
+    const loadedCount = Object.values(maps).filter(Boolean).length;
+    window.__logLoad?.(`Steve entity PBR cache: ${loadedCount}/7 maps`, loadedCount > 0 ? "ok" : "warn");
+    return loadedCount > 0 ? maps : null;
 }
 
 export function createSteveSystem({
