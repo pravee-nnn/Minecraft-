@@ -39,7 +39,87 @@ async function fetchBitmap(paths, label = "") {
         } catch {}
     }
     if (label) {
-        window.__logLoad?.(`Missing texture (using fallback): ${label}`, "warn"); } return { bmp: null, url: null }; }  function blockPaths(names) { const out = []; for (const n of names) { out.push(`./assets/textures/block/${n}`, `./${n}`); } return out; }  function stevePaths(names) { const out = []; for (const n of names) { out.push(`./assets/textures/entity/steve/${n}`, `./${n}`); } return out; }  function drawFallbackSteveFace(c, s) { const u = s / 8; c.fillStyle = "#c78f6b"; c.fillRect(0, 0, s, s); c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, u * 2); c.fillRect(0, u * 2, u, u); c.fillRect(u * 7, u * 2, u, u); c.fillStyle = "#f5f5fa"; c.fillRect(u, u * 4, u, u); c.fillRect(u * 6, u * 4, u, u); c.fillStyle = "#3d3385"; c.fillRect(u * 2, u * 4, u, u); c.fillRect(u * 5, u * 4, u, u); c.fillStyle = "#9c6449"; c.fillRect(u * 3, u * 5, u * 2, u); c.fillStyle = "#5c3824"; c.fillRect(u * 2, u * 6, u * 4, u * 2); }  function drawFallbackSteveSide(c, s) { const u = s / 8; c.fillStyle = "#c78f6b"; c.fillRect(0, 0, s, s); c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, u * 3); c.fillRect(0, u * 3, u * 6, u * 2); }  function drawFallbackSteveTop(c, s) { c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, s); }  function drawFallbackSteveBody(c, s) { c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s); c.fillStyle = "#c78f6b"; c.fillRect(s * 0.35, 0, s * 0.3, s * 0.14); }  function drawFallbackSteveBodyBack(c, s) { c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s); }  export async function buildTextureArray(device, onStatus) { const setStatus = (msg) => { if (onStatus) onStatus(msg); };  const layerCount = 33; let texSize = 1024; let mipLevels = Math.floor(Math.log2(texSize)) + 1; let texArray = null;  try { texArray = device.createTexture({ label: "OG PBR Array (1024)", size: [texSize, texSize, layerCount], mipLevelCount: mipLevels, format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING \vert{} GPUTextureUsage.COPY_DST \vert{} GPUTextureUsage.RENDER_ATTACHMENT }); } catch { texSize = 512; mipLevels = Math.floor(Math.log2(texSize)) + 1; texArray = device.createTexture({ label: "OG PBR Array (512)", size: [texSize, texSize, layerCount], mipLevelCount: mipLevels, format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING \vert{} GPUTextureUsage.COPY_DST \vert{} GPUTextureUsage.RENDER_ATTACHMENT }); }  window.__logLoad?.(`Allocated ${texSize}x${texSize}x${layerCount} PBR texture array`, "ok");
+        window.__logLoad?.(`Missing texture (using fallback): ${label}`, "warn");
+    }
+    return { bmp: null, url: null };
+}
+
+function blockPaths(names) {
+    const out = [];
+    for (const n of names) {
+        out.push(`./assets/textures/block/${n}`, `./${n}`);
+    }
+    return out;
+}
+
+function stevePaths(names) {
+    const out = [];
+    for (const n of names) {
+        out.push(`./assets/textures/entity/steve/${n}`, `./${n}`);
+    }
+    return out;
+}
+
+function drawFallbackSteveFace(c, s) {
+    const u = s / 8;
+    c.fillStyle = "#c78f6b"; c.fillRect(0, 0, s, s);
+    c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, u * 2); c.fillRect(0, u * 2, u, u); c.fillRect(u * 7, u * 2, u, u);
+    c.fillStyle = "#f5f5fa"; c.fillRect(u, u * 4, u, u); c.fillRect(u * 6, u * 4, u, u);
+    c.fillStyle = "#3d3385"; c.fillRect(u * 2, u * 4, u, u); c.fillRect(u * 5, u * 4, u, u);
+    c.fillStyle = "#9c6449"; c.fillRect(u * 3, u * 5, u * 2, u);
+    c.fillStyle = "#5c3824"; c.fillRect(u * 2, u * 6, u * 4, u * 2);
+}
+
+function drawFallbackSteveSide(c, s) {
+    const u = s / 8;
+    c.fillStyle = "#c78f6b"; c.fillRect(0, 0, s, s);
+    c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, u * 3); c.fillRect(0, u * 3, u * 6, u * 2);
+}
+
+function drawFallbackSteveTop(c, s) {
+    c.fillStyle = "#2e1c10"; c.fillRect(0, 0, s, s);
+}
+
+function drawFallbackSteveBody(c, s) {
+    c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s);
+    c.fillStyle = "#c78f6b"; c.fillRect(s * 0.35, 0, s * 0.3, s * 0.14);
+}
+
+function drawFallbackSteveBodyBack(c, s) {
+    c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s);
+}
+
+export async function buildTextureArray(device, onStatus) {
+    const setStatus = (msg) => {
+        if (onStatus) onStatus(msg);
+    };
+
+    const layerCount = 33;
+    let texSize = 1024;
+    let mipLevels = Math.floor(Math.log2(texSize)) + 1;
+    let texArray = null;
+
+    try {
+        texArray = device.createTexture({
+            label: "OG PBR Array (1024)",
+            size: [texSize, texSize, layerCount],
+            mipLevelCount: mipLevels,
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+        });
+    } catch {
+        texSize = 512;
+        mipLevels = Math.floor(Math.log2(texSize)) + 1;
+        texArray = device.createTexture({
+            label: "OG PBR Array (512)",
+            size: [texSize, texSize, layerCount],
+            mipLevelCount: mipLevels,
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+        });
+    }
+
+    window.__logLoad?.(`Allocated ${texSize}x${texSize}x${layerCount} PBR texture array`, "ok");
 
     const workCanvas = document.createElement("canvas");
     workCanvas.width = texSize;
