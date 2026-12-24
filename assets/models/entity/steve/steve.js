@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — Rasterized steve_mesh.json (12 groups + 1000217732_* PBR maps) + shadow/reflection fallback
+// assets/models/entity/steve/steve.js - Rasterized steve_mesh.json + 1000217732_* PBR maps
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -13,7 +13,6 @@ export const STEVE_PBR_PATHS = {
     prefix: "1000217732"
 };
 
-// Kept for raytraced shadows, water reflections, underwater refraction, and fallback before mesh loads
 export const STEVE_WGSL_CODE = /* wgsl */ `
 fn skinRectUV(uLoc: f32, vLoc: f32, px: f32, py: f32, pw: f32, ph: f32) -> vec2<f32> {
     let padU = 0.08 / max(pw, 1.0);
@@ -191,9 +190,9 @@ struct StevePassUniforms {
     model: mat4x4<f32>,
     camPos: vec4<f32>,
     sunDir: vec4<f32>,
-    weather: vec4<f32>,   // x=rain, y=fill, z=flash, w=bolt
-    waterInfo: vec4<f32>, // x=waterY, y=wetness, z=stormDark, w=underCam
-    partInfo: vec4<f32>,  // x=isOuterLayer, y=hasNormal, z=hasPbr, w=boltAzimuth
+    weather: vec4<f32>,
+    waterInfo: vec4<f32>,
+    partInfo: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sp: StevePassUniforms;
@@ -233,7 +232,6 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
 }
 
 @fragment fn fsSteve(in: VSOut) -> @location(0) vec4<f32> {
-    // Sample all textures and screen-space derivatives in uniform control flow BEFORE discard
     let texel = textureSample(baseTex, steveSampler, in.uv);
     let normSample = textureSample(normTex, steveSampler, in.uv);
     let pbrSample = textureSample(pbrTex, steveSampler, in.uv);
@@ -242,21 +240,15 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let dUvX = dpdx(in.uv);
     let dUvY = dpdy(in.uv);
 
-    if (texel.a < 0.05) {
-        discard;
-    }
-    if (sp.partInfo.x > 0.5 && max(max(texel.r, texel.g), texel.b) < 0.02) {
-        discard;
-    }
+    if (texel.a < 0.05) { discard; }
+    if (sp.partInfo.x > 0.5 && max(max(texel.r, texel.g), texel.b) < 0.02) { discard; }
 
     let toCam = sp.camPos.xyz - in.worldPos;
     let dist = length(toCam);
     let V = toCam / max(dist, 0.0001);
 
     var geoN = normalize(in.normal);
-    if (dot(geoN, V) < 0.0) {
-        geoN = -geoN;
-    }
+    if (dot(geoN, V) < 0.0) { geoN = -geoN; }
 
     var n = geoN;
     if (sp.partInfo.y > 0.5) {
@@ -289,7 +281,6 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     var rough = select(0.74, clamp(pbrSample.g, 0.12, 0.96), sp.partInfo.z > 0.5);
     let met = select(0.0, clamp(pbrSample.b, 0.0, 1.0), sp.partInfo.z > 0.5);
 
-    // Rain / waterline wetness darkening & sheen
     let waterSoak = 1.0 - smoothstep(waterY - 0.04, waterY + 0.28, in.worldPos.y);
     let wMix = clamp(max(wet * 0.72, waterSoak), 0.0, 1.0);
     alb = mix(alb, pow(max(alb, vec3<f32>(0.0005)), vec3<f32>(1.12)) * 0.68, wMix * 0.65);
@@ -315,7 +306,6 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
             * vec3<f32>(1.78, 1.58, 1.32) * ndl * (1.0 - overcast * 0.82)
             + alb * skyAmb * ao;
 
-    // Subtle wet sky specular sheen
     if (wMix > 0.05) {
         let R = reflect(-V, n);
         let skyRefl = evalSteveSkyRefl(R, overcast, flash);
@@ -345,7 +335,10 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
 }
 `;
 
-function mat4Identity() { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]); }
+function mat4Identity() {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
 function mat4Multiply(a, b) {
     const out = new Float32Array(16);
     for (let c = 0; c < 4; c++) {
@@ -359,16 +352,36 @@ function mat4Multiply(a, b) {
     }
     return out;
 }
-function mat4Translate(tx, ty, tz) { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, tx,ty,tz,1]); }
-function mat4Scale(sx, sy, sz) { return new Float32Array([sx,0,0,0, 0,sy,0,0, 0,0,sz,0, 0,0,0,1]); }
-function mat4RotY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); }
-function mat4RotX(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); }
-function mat4RotZ(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); }
+
+function mat4Translate(tx, ty, tz) {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1]);
+}
+
+function mat4Scale(sx, sy, sz) {
+    return new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotY(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotX(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotZ(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
 function mat4Perspective(fovRad, aspect, near, far) {
     const f = 1.0 / Math.tan(fovRad * 0.5);
     const nf = 1.0 / (near - far);
     return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far * nf, -1, 0, 0, near * far * nf, 0]);
 }
+
 function mat4LookAt(eyeX, eyeY, eyeZ, tgtX, tgtY, tgtZ) {
     let fx = tgtX - eyeX, fy = tgtY - eyeY, fz = tgtZ - eyeZ;
     const fl = Math.hypot(fx, fy, fz) || 1;
@@ -376,12 +389,17 @@ function mat4LookAt(eyeX, eyeY, eyeZ, tgtX, tgtY, tgtZ) {
     let rx = -fz, ry = 0, rz = fx;
     const rl = Math.hypot(rx, ry, rz) || 1;
     rx /= rl; ry /= rl; rz /= rl;
-    const ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+    const ux = ry * fz - rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy - ry * fx;
     return new Float32Array([
-        rx, ux, -fx, 0, ry, uy, -fy, 0, rz, uz, -fz, 0,
+        rx, ux, -fx, 0,
+        ry, uy, -fy, 0,
+        rz, uz, -fz, 0,
         -(rx * eyeX + ry * eyeY + rz * eyeZ),
         -(ux * eyeX + uy * eyeY + uz * eyeZ),
-        (fx * eyeX + fy * eyeY + fz * eyeZ), 1
+        (fx * eyeX + fy * eyeY + fz * eyeZ),
+        1
     ]);
 }
 
@@ -397,18 +415,18 @@ function makeSolidTexView(device, rgba, label) {
 }
 
 const STEVE_PARTS = [
-    { key: "head",            outer: 0, fallbackPivot: [0.0, 1.5, 0.0] },
-    { key: "hat_layer",       outer: 1, fallbackPivot: [0.0, 1.5, 0.0] },
-    { key: "body",            outer: 0, fallbackPivot: [0.0, 1.5, 0.0] },
-    { key: "body_layer",      outer: 1, fallbackPivot: [0.0, 1.5, 0.0] },
-    { key: "right_arm",       outer: 0, fallbackPivot: [0.3125, 1.375, 0.0] },
+    { key: "head", outer: 0, fallbackPivot: [0.0, 1.5, 0.0] },
+    { key: "hat_layer", outer: 1, fallbackPivot: [0.0, 1.5, 0.0] },
+    { key: "body", outer: 0, fallbackPivot: [0.0, 1.5, 0.0] },
+    { key: "body_layer", outer: 1, fallbackPivot: [0.0, 1.5, 0.0] },
+    { key: "right_arm", outer: 0, fallbackPivot: [0.3125, 1.375, 0.0] },
     { key: "right_arm_layer", outer: 1, fallbackPivot: [0.3125, 1.375, 0.0] },
-    { key: "left_arm",        outer: 0, fallbackPivot: [-0.3125, 1.375, 0.0] },
-    { key: "left_arm_layer",  outer: 1, fallbackPivot: [-0.3125, 1.375, 0.0] },
-    { key: "right_leg",       outer: 0, fallbackPivot: [0.11875, 0.75, 0.0] },
+    { key: "left_arm", outer: 0, fallbackPivot: [-0.3125, 1.375, 0.0] },
+    { key: "left_arm_layer", outer: 1, fallbackPivot: [-0.3125, 1.375, 0.0] },
+    { key: "right_leg", outer: 0, fallbackPivot: [0.11875, 0.75, 0.0] },
     { key: "right_leg_layer", outer: 1, fallbackPivot: [0.11875, 0.75, 0.0] },
-    { key: "left_leg",        outer: 0, fallbackPivot: [-0.11875, 0.75, 0.0] },
-    { key: "left_leg_layer",  outer: 1, fallbackPivot: [-0.11875, 0.75, 0.0] }
+    { key: "left_leg", outer: 0, fallbackPivot: [-0.11875, 0.75, 0.0] },
+    { key: "left_leg_layer", outer: 1, fallbackPivot: [-0.11875, 0.75, 0.0] }
 ];
 
 export function createSteveSystem({
@@ -424,7 +442,6 @@ export function createSteveSystem({
     let walkPhase = 0, walkSpeed = 0, stepSide = 1;
     let lastWakeTime = 0, lastStepSfxTime = 0, lastStrokeSfxTime = 0;
 
-    // --- Raster Pipeline State (steve_mesh.json + 1000217732_* PBR) ---
     let meshReady = false;
     let texturesReady = false;
     let hasNormalMap = 0;
@@ -484,7 +501,7 @@ export function createSteveSystem({
 
             baseTexView = makeSolidTexView(device, [199, 143, 107, 255], "steve_base_fb");
             normTexView = makeSolidTexView(device, [128, 128, 255, 255], "steve_norm_fb");
-            pbrTexView  = makeSolidTexView(device, [255, 190, 0, 128], "steve_pbr_fb");
+            pbrTexView = makeSolidTexView(device, [255, 190, 0, 128], "steve_pbr_fb");
 
             bindGroupLayout = device.createBindGroupLayout({
                 label: "Steve BindGroupLayout",
@@ -501,7 +518,7 @@ export function createSteveSystem({
             const comp = await mod.getCompilationInfo();
             const errs = comp.messages.filter((m) => m.type === "error");
             if (errs.length) {
-                logLoad("Steve shader error: " + errs.map((m) => `L${m.lineNum}: ${m.message}`).join(" | "), "err");
+                logLoad("Steve shader error: " + errs.map((m) => "L" + m.lineNum + ": " + m.message).join(" | "), "err");
                 return;
             }
 
@@ -512,7 +529,7 @@ export function createSteveSystem({
                     module: mod,
                     entryPoint: "vsSteve",
                     buffers: [{
-                        arrayStride: 8 * 4,
+                        arrayStride: 32,
                         attributes: [
                             { shaderLocation: 0, offset: 0, format: "float32x3" },
                             { shaderLocation: 1, offset: 12, format: "float32x3" },
@@ -526,9 +543,17 @@ export function createSteveSystem({
             });
             rebuildBindGroups();
         } catch (err) {
-            logLoad(`Steve pipeline init failed: ${err.message}`, "err"); return; }  const pbrPromise = (async () => { const { dir, prefix } = STEVE_PBR_PATHS; const keys = ["basecolor", "normal", "ao", "roughness", "metallic", "height", "bump"]; const bmps = await Promise.all(keys.map((k) => fetchAnyBitmap([ `${dir}/${prefix}_${k}.png`,
-                `assets/textures/entity/steve/${prefix}_${k}.png`,
-                `./${prefix}_${k}.png`
+            logLoad("Steve pipeline init failed: " + err.message, "err");
+            return;
+        }
+
+        const pbrPromise = (async () => {
+            const { dir, prefix } = STEVE_PBR_PATHS;
+            const keys = ["basecolor", "normal", "ao", "roughness", "metallic", "height", "bump"];
+            const bmps = await Promise.all(keys.map((k) => fetchAnyBitmap([
+                dir + "/" + prefix + "_" + k + ".png",
+                "assets/textures/entity/steve/" + prefix + "_" + k + ".png",
+                "./" + prefix + "_" + k + ".png"
             ])));
 
             const [bBase, bNorm, bAo, bRough, bMet, bHeight, bBump] = bmps;
@@ -559,9 +584,11 @@ export function createSteveSystem({
             }
 
             if (bAo || bRough || bMet || bHeight || bBump) {
-                const sz = Math.min(1024, (bAo || bRough || bMet || bHeight || bBump).width || 512);
+                const refBmp = bAo || bRough || bMet || bHeight || bBump;
+                const sz = Math.min(1024, refBmp.width || 512);
                 const c = document.createElement("canvas");
-                c.width = sz; c.height = sz;
+                c.width = sz;
+                c.height = sz;
                 const ctx = c.getContext("2d", { willReadFrequently: true });
                 const readCh = (bmp) => {
                     if (!bmp) return null;
@@ -572,11 +599,12 @@ export function createSteveSystem({
                     for (let i = 0; i < sz * sz; i++) out[i] = d[i * 4];
                     return out;
                 };
-                const aC = readCh(bAo), rC = readCh(bRough), mC = readCh(bMet), hC = readCh(bHeight), buC = readCh(bBump);
+                const aC = readCh(bAo), rC = readCh(bRough), mC = readCh(bMet);
+                const hC = readCh(bHeight), buC = readCh(bBump);
                 const packed = new Uint8Array(sz * sz * 4);
                 for (let i = 0; i < sz * sz; i++) {
                     const o = i * 4;
-                    packed[o]     = aC ? aC[i] : 255;
+                    packed[o] = aC ? aC[i] : 255;
                     packed[o + 1] = rC ? rC[i] : 190;
                     packed[o + 2] = mC ? mC[i] : 0;
                     packed[o + 3] = hC && buC ? Math.round(hC[i] * 0.65 + buC[i] * 0.35) : hC ? hC[i] : buC ? buC[i] : 128;
@@ -590,12 +618,38 @@ export function createSteveSystem({
                 device.queue.writeTexture({ texture: tex }, packed, { bytesPerRow: sz * 4 }, [sz, sz, 1]);
                 pbrTexView = tex.createView();
                 hasPbrMap = 1;
-                c.width = 1; c.height = 1;
+                c.width = 1;
+                c.height = 1;
             }
 
-            for (const b of bmps) if (b) b.close();
+            for (const b of bmps) {
+                if (b) b.close();
+            }
             rebuildBindGroups();
-            logLoad(`Steve mesh PBR maps loaded: ${countOk}/7`, countOk > 0 ? "ok" : "warn"); })();  const meshPromise = (async () => { const candidates = [ "./assets/models/entity/steve/steve_mesh.json", "assets/models/entity/steve/steve_mesh.json", "./steve_mesh.json", "steve_mesh.json" ]; for (const url of candidates) { try { const res = await withTimeout(fetch(url), 3000, null); if (!res \vert{}\vert{} !res.ok) continue; const data = await res.json(); if (!data?.groups) continue;  let loadedGroups = 0; for (const part of STEVE_PARTS) { const g = data.groups[part.key]; if (!g \vert{}\vert{} !Array.isArray(g.vertices) \vert{}\vert{} g.vertices.length < 24) continue; const arr = new Float32Array(g.vertices); const buf = device.createBuffer({ label: `steve_${part.key}_vb`,
+            logLoad("Steve mesh PBR maps loaded: " + countOk + "/7", countOk > 0 ? "ok" : "warn");
+        })();
+
+        const meshPromise = (async () => {
+            const candidates = [
+                "./assets/models/entity/steve/steve_mesh.json",
+                "assets/models/entity/steve/steve_mesh.json",
+                "./steve_mesh.json",
+                "steve_mesh.json"
+            ];
+            for (const url of candidates) {
+                try {
+                    const res = await withTimeout(fetch(url), 3000, null);
+                    if (!res || !res.ok) continue;
+                    const data = await res.json();
+                    if (!data || !data.groups) continue;
+
+                    let loadedGroups = 0;
+                    for (const part of STEVE_PARTS) {
+                        const g = data.groups[part.key];
+                        if (!g || !Array.isArray(g.vertices) || g.vertices.length < 24) continue;
+                        const arr = new Float32Array(g.vertices);
+                        const buf = device.createBuffer({
+                            label: "steve_" + part.key + "_vb",
                             size: arr.byteLength,
                             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
                         });
@@ -609,11 +663,11 @@ export function createSteveSystem({
                     }
                     if (loadedGroups > 0) {
                         meshReady = true;
-                        logLoad(`Loaded Steve mesh: ${url} (${loadedGroups} parts)`, "ok");
+                        logLoad("Loaded Steve mesh: " + url + " (" + loadedGroups + " parts)", "ok");
                         return;
                     }
                 } catch (err) {
-                    logLoad(`steve_mesh.json error (${url}):${err.message}`, "warn");
+                    logLoad("steve_mesh.json error (" + url + "): " + err.message, "warn");
                 }
             }
             logLoad("steve_mesh.json not found (using raymarch fallback)", "warn");
@@ -628,7 +682,10 @@ export function createSteveSystem({
 
     function applyBoardResult(r) {
         if (!r) return;
-        px = r.px; py = r.py; pz = r.pz; vy = r.vy;
+        px = r.px;
+        py = r.py;
+        pz = r.pz;
+        vy = r.vy;
         playerYaw = r.playerYaw;
         if (r.boarded) headFacingUser = false;
     }
@@ -666,9 +723,14 @@ export function createSteveSystem({
         let camYawDelta = 0;
 
         if (boatInfo.inBoat) {
-            px = boatInfo.seatX; py = boatInfo.seatY; pz = boatInfo.seatZ;
-            vy = 0; onGround = false; playerYaw = boatInfo.boatYaw;
-            walkSpeed = 0; touchingWater = true;
+            px = boatInfo.seatX;
+            py = boatInfo.seatY;
+            pz = boatInfo.seatZ;
+            vy = 0;
+            onGround = false;
+            playerYaw = boatInfo.boatYaw;
+            walkSpeed = 0;
+            touchingWater = true;
 
             if (!lookActive && Math.abs(boatInfo.turnDelta) > 0.0001) {
                 camYawDelta = boatInfo.turnDelta * 0.85;
@@ -715,14 +777,16 @@ export function createSteveSystem({
                 onGround = false;
             } else {
                 if (wantJump && onGround) {
-                    vy = 8.1; onGround = false;
+                    vy = 8.1;
+                    onGround = false;
                     if (shW) { spawnRipple(px, pz, 1.25); stormAudio.playWadingStep(false); }
                 }
                 vy -= 20 * dt;
             }
 
             if (!collidesPlayer(px, py + vy * dt, pz)) {
-                py += vy * dt; onGround = false;
+                py += vy * dt;
+                onGround = false;
             } else {
                 if (vy < 0) onGround = true;
                 vy = 0;
@@ -731,7 +795,8 @@ export function createSteveSystem({
             if (resolveBoatCollision) {
                 const bc = resolveBoatCollision(px, py, pz, 0.28);
                 if (bc.collided) {
-                    px = bc.x; pz = bc.z;
+                    px = bc.x;
+                    pz = bc.z;
                     if (bc.onDeck) { py = bc.y; if (vy < 0) vy = 0; onGround = true; }
                     else { hitW = true; }
                 }
@@ -761,14 +826,20 @@ export function createSteveSystem({
                     dHP = Math.max(-0.55, Math.min(0.55, camPitch * 0.65));
                 } else {
                     const nOff = wrapAngle(headYaw - playerYaw);
-                    if (Math.abs(nOff) > 0.78) playerYaw += (nOff - Math.sign(nOff) * 0.78) * (1 - Math.exp(-14 * dt));
+                    if (Math.abs(nOff) > 0.78) {
+                        playerYaw += (nOff - Math.sign(nOff) * 0.78) * (1 - Math.exp(-14 * dt));
+                    }
                 }
             }
 
             headYaw += wrapAngle(dHY - headYaw) * (1 - Math.exp(-16 * dt));
             headPitch += (dHP - headPitch) * (1 - Math.exp(-16 * dt));
 
-            if (viewMode === 2) { playerYaw = camYaw; headYaw = camYaw; headFacingUser = false; }
+            if (viewMode === 2) {
+                playerYaw = camYaw;
+                headYaw = camYaw;
+                headFacingUser = false;
+            }
 
             const totM = Math.hypot(hSpd, vy * 0.7);
             if (touchingWater && totM > 0.25) {
@@ -789,11 +860,18 @@ export function createSteveSystem({
                 }
 
                 if (headUnderwater) {
-                    if (currentTime - lastStrokeSfxTime >= 0.48) { stormAudio.playUnderwaterWander(); lastStrokeSfxTime = currentTime; }
+                    if (currentTime - lastStrokeSfxTime >= 0.48) {
+                        stormAudio.playUnderwaterWander();
+                        lastStrokeSfxTime = currentTime;
+                    }
                 } else if (shW && onGround) {
-                    if (currentTime - lastStepSfxTime >= 0.38) { stormAudio.playWadingStep(false); lastStepSfxTime = currentTime; }
+                    if (currentTime - lastStepSfxTime >= 0.38) {
+                        stormAudio.playWadingStep(false);
+                        lastStepSfxTime = currentTime;
+                    }
                 } else if (dpS && currentTime - lastStrokeSfxTime >= 0.52) {
-                    stormAudio.playSwimThrough(false, 0.85); lastStrokeSfxTime = currentTime;
+                    stormAudio.playSwimThrough(false, 0.85);
+                    lastStrokeSfxTime = currentTime;
                 }
             }
         }
@@ -817,15 +895,14 @@ export function createSteveSystem({
         const view = mat4LookAt(cam.x, cam.y, cam.z, cam.x + fx, cam.y + fy, cam.z + fz);
         const viewProj = mat4Multiply(proj, view);
 
-        const inBoat = Boolean(boatInfo?.inBoat);
+        const inBoat = Boolean(boatInfo && boatInfo.inBoat);
         const bodyYaw = inBoat ? boatInfo.boatYaw : playerYaw;
         const bPitch = inBoat ? (boatInfo.pitch || 0) : 0;
         const bRoll = inBoat ? (boatInfo.roll || 0) : 0;
         const bLean = inBoat ? (boatInfo.bodyLean || 0) : 0;
-        const eq = boatInfo?.paddleEquip || 0;
-        const gr = boatInfo?.grabReach || 0;
+        const eq = (boatInfo && boatInfo.paddleEquip) || 0;
+        const gr = (boatInfo && boatInfo.grabReach) || 0;
 
-        // Build Steve root matrix: world pos -> yaw -> boat tilt -> +PI flip (+Z face -> -Z forward) -> scale 0.9 (1.80m tall)
         let rootMat = mat4Identity();
         rootMat = mat4Multiply(rootMat, mat4Translate(px, py, pz));
         rootMat = mat4Multiply(rootMat, mat4RotY(bodyYaw));
@@ -838,7 +915,6 @@ export function createSteveSystem({
         rootMat = mat4Multiply(rootMat, mat4RotY(Math.PI));
         rootMat = mat4Multiply(rootMat, mat4Scale(0.90, 0.90, 0.90));
 
-        // Upper body leans around hip (0, 0.75, 0)
         let upperMat = mat4Multiply(rootMat, mat4Translate(0, 0.75, 0));
         upperMat = mat4Multiply(upperMat, mat4RotX(-bLean));
         upperMat = mat4Multiply(upperMat, mat4Translate(0, -0.75, 0));
@@ -846,7 +922,6 @@ export function createSteveSystem({
         const sw = Math.sin(walkPhase) * Math.min(walkSpeed, 1.0) * 0.65;
         const headRelYaw = Math.max(-0.88, Math.min(0.88, wrapAngle(headYaw - playerYaw)));
 
-        // Negative X rotation swings hanging limbs forward (+Z in mesh space)
         const rArmPitch = inBoat ? (-0.58 - eq * 0.42 - gr * 0.32 + (boatInfo.rightSweep || 0) * 0.85) : -sw;
         const lArmPitch = inBoat ? (-0.58 - eq * 0.42 - gr * 0.32 + (boatInfo.leftSweep || 0) * 0.85) : sw;
         const rArmSplay = inBoat ? (0.20 + eq * 0.16) : 0.0;
@@ -862,11 +937,11 @@ export function createSteveSystem({
             return mat4Multiply(m, mat4Translate(-pv[0], -pv[1], -pv[2]));
         };
 
-        const headPv = partBuffers.head?.pivot || [0, 1.5, 0];
-        const rArmPv = partBuffers.right_arm?.pivot || [0.3125, 1.375, 0];
-        const lArmPv = partBuffers.left_arm?.pivot || [-0.3125, 1.375, 0];
-        const rLegPv = partBuffers.right_leg?.pivot || [0.11875, 0.75, 0];
-        const lLegPv = partBuffers.left_leg?.pivot || [-0.11875, 0.75, 0];
+        const headPv = (partBuffers.head && partBuffers.head.pivot) || [0, 1.5, 0];
+        const rArmPv = (partBuffers.right_arm && partBuffers.right_arm.pivot) || [0.3125, 1.375, 0];
+        const lArmPv = (partBuffers.left_arm && partBuffers.left_arm.pivot) || [-0.3125, 1.375, 0];
+        const rLegPv = (partBuffers.right_leg && partBuffers.right_leg.pivot) || [0.11875, 0.75, 0];
+        const lLegPv = (partBuffers.left_leg && partBuffers.left_leg.pivot) || [-0.11875, 0.75, 0];
 
         const headMat = pivotRot(upperMat, headPv, -headPitch, headRelYaw, 0);
         const bodyMat = upperMat;
@@ -890,11 +965,26 @@ export function createSteveSystem({
             if (!partBuffers[p.key]) continue;
             partUniformData.set(viewProj, 0);
             partUniformData.set(partMats[p.key], 16);
-            partUniformData[32] = cam.x; partUniformData[33] = cam.y; partUniformData[34] = cam.z; partUniformData[35] = 0;
-            partUniformData[36] = -0.24; partUniformData[37] = 0.54; partUniformData[38] = -0.806; partUniformData[39] = 0;
-            partUniformData[40] = rainAmount; partUniformData[41] = unifiedFill; partUniformData[42] = flash; partUniformData[43] = bolt;
-            partUniformData[44] = WATER_Y; partUniformData[45] = wetness; partUniformData[46] = stormDark; partUniformData[47] = underCam;
-            partUniformData[48] = p.outer; partUniformData[49] = hasNormalMap; partUniformData[50] = hasPbrMap; partUniformData[51] = boltAzimuth || 0;
+            partUniformData[32] = cam.x;
+            partUniformData[33] = cam.y;
+            partUniformData[34] = cam.z;
+            partUniformData[35] = 0;
+            partUniformData[36] = -0.24;
+            partUniformData[37] = 0.54;
+            partUniformData[38] = -0.806;
+            partUniformData[39] = 0;
+            partUniformData[40] = rainAmount;
+            partUniformData[41] = unifiedFill;
+            partUniformData[42] = flash;
+            partUniformData[43] = bolt;
+            partUniformData[44] = WATER_Y;
+            partUniformData[45] = wetness;
+            partUniformData[46] = stormDark;
+            partUniformData[47] = underCam;
+            partUniformData[48] = p.outer;
+            partUniformData[49] = hasNormalMap;
+            partUniformData[50] = hasPbrMap;
+            partUniformData[51] = boltAzimuth || 0;
             device.queue.writeBuffer(partUniformBuffer, i * uniformStride, partUniformData);
         }
 
