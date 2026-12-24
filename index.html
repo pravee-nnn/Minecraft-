@@ -49,19 +49,36 @@
     <button id="diveBtn" class="action-btn" aria-label="Dive Down">&#9660;</button>
 </div>
 
-<div id="loading">Loading OG PBR Maps, boat_mesh.json &amp; Audio...</div>
+<div id="loading">
+    <div id="loadingTitle">Loading PBR Maps, boat_mesh.json &amp; Audio...</div>
+    <div id="loadingLog"></div>
+</div>
 
 <script>
 const loadingEl = document.getElementById("loading");
+const loadingTitle = document.getElementById("loadingTitle");
+const loadingLog = document.getElementById("loadingLog");
+
+window.__logLoad = (msg, type = "info") => {
+    if (!loadingLog) return;
+    if (type === "title") {
+        if (loadingTitle) loadingTitle.textContent = msg;
+        return;
+    }
+    const prefix = type === "ok" ? "[OK] " : type === "err" ? "[ERR] " : type === "warn" ? "[WARN] " : "[...] ";
+    loadingLog.textContent += prefix + msg + "\n";
+    loadingLog.scrollTop = loadingLog.scrollHeight;
+};
+
 window.addEventListener("error", (e) => {
     loadingEl.style.display = "flex";
     const file = (e.filename || "unknown").split("/").pop();
-    loadingEl.textContent = `Script error in ${file} (line ${e.lineno}:${e.colno}):\n${e.message}`;
+    window.__logLoad(`Script error in ${file} (line ${e.lineno}:${e.colno}): ${e.message}`, "err");
 });
 window.addEventListener("unhandledrejection", (e) => {
     const r = e.reason;
     loadingEl.style.display = "flex";
-    loadingEl.textContent = "Promise error:\n" + (r && r.stack ? r.stack : (r && r.message ? r.message : String(r || "unknown")));
+    window.__logLoad("Promise error: " + (r && r.message ? r.message : String(r || "unknown")), "err");
 });
 </script>
 <script type="module" src="./main.js"></script>
