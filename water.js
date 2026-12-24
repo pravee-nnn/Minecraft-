@@ -2,7 +2,7 @@
 
 export const WATER_WGSL_CODE = /* wgsl */ `
 fn baseWaveH(p: vec2<f32>) -> f32 {
-    let t = u.wetData.z;
+    let t = u.time;
     let w1 = noise2(p * 0.36 + vec2<f32>(t * 0.18, -t * 0.14));
     let w2 = noise2(p * 0.36 + vec2<f32>(5.2 - t * 0.15, t * 0.17));
     let w = (vec2<f32>(w1, w2) - 0.5) * 0.8;
@@ -11,12 +11,13 @@ fn baseWaveH(p: vec2<f32>) -> f32 {
     return (noise2(p1) - 0.5) * 0.055 + (noise2(p2) - 0.5) * 0.022;
 }
 
+// Raindrop ripple gradients & crowns strictly for water surfaces (never dry soil)
 fn sampleFurrowRainField(p: vec2<f32>, dist: f32) -> vec3<f32> {
     let rA = u.weather.x;
     let nM = (1.0 - smoothstep(1.0, 16.0, dist)) * rA;
     if (nM < 0.01) { return vec3<f32>(0.0); }
 
-    let t = u.wetData.z;
+    let t = u.time;
     var gx = 0.0;
     var gz = 0.0;
     var sp = 0.0;
@@ -54,8 +55,21 @@ fn sampleFurrowRainField(p: vec2<f32>, dist: f32) -> vec3<f32> {
     return vec3<f32>(gx, gz, clamp(sp, 0.0, 1.15));
 }
 
+fn boatHullSDF(lx: f32, lz: f32, hw: f32, hl: f32) -> f32 {
+    let taper = 1.0 - 0.14 * smoothstep(hl * 0.42, hl, abs(lz));
+    let q = vec2<f32>(abs(lx) - hw * taper + 0.12, abs(lz) - hl + 0.12);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - 0.12;
+}
+
+fn isInsideBoatHull(posXZ: vec2<f32>) -> bool {
+    let rel = posXZ - u.boatPos.xz;
+    if (dot(rel, rel) > 2.25) { return false; }
+    let l = rotY(vec3<f32>(rel.x, 0.0, rel.y), -u.boatPos.w);
+    return boatHullSDF(l.x, l.z, 0.56, 0.74) < 0.0;
+}
+
 fn sampleWaterField(p: vec2<f32>, dist: f32) -> vec4<f32> {
-    let t = u.wetData.z;
+    let t = u.time;
     var h = 0.0;
     var gx = 0.0;
     var gz = 0.0;
@@ -129,7 +143,7 @@ fn sampleWaterField(p: vec2<f32>, dist: f32) -> vec4<f32> {
     }
 
     let nF = 1.0 - smoothstep(3.0, 26.0, dist);
-    if (u.wetData.w > 0.5 && nF > 0.01) {
+    if (u.waves > 0.5 && nF > 0.01) {
         let e = mix(0.032, 0.14, smoothstep(4.0, 24.0, dist));
         let hC = baseWaveH(p);
         h = h + hC * nF;
@@ -164,9 +178,9 @@ fn computeCaustics(pos: vec3<f32>, dist: f32) -> vec3<f32> {
 
     let pXZ = pos.xz + sD.xz * (dep / max(sD.y, 0.25));
     let disp = 0.012 * smoothstep(0.15, 2.0, dep);
-    let cR = causticPattern(pXZ + vec2<f32>(disp, 0.0), u.wetData.z);
-    let cG = causticPattern(pXZ, u.wetData.z);
-    let cB = causticPattern(pXZ - vec2<f32>(disp, disp * 0.6), u.wetData.z);
+    let cR = causticPattern(pXZ + vec2<f32>(disp, 0.0), u.time);
+    let cG = causticPattern(pXZ, u.time);
+    let cB = causticPattern(pXZ - vec2<f32>(disp, disp * 0.6), u.time);
     return vec3<f32>(cR * 0.96, cG * 1.02, cB * 1.06) * 0.22 * depFade * m;
 }
 
@@ -259,10 +273,10 @@ fn applyFurrowWater(hit: HitInfo, rd: vec3<f32>, bedCol: vec3<f32>) -> vec3<f32>
     let edgeBl = smoothstep(0.004, 0.018, vDep);
     let hasF = dot(hit.flowDir, hit.flowDir) > 0.01;
 
-    let rainHit = sampleFurrowRainField(pPos.xz - hit.flowDir * (u.wetData.z * 0.55), hit.puddleT);
+    let rainHit = sampleFurrowRainField(pPos.xz - hit.flowDir * (u.time * 0.55), hit.puddleT);
     var rG = rainHit.xy;
     if (hasF) {
-        rG = rG + hit.flowDir * (cos(dot(pPos.xz, hit.flowDir) * 14.0 - u.wetData.z * 5.0) * 0.026);
+        rG = rG + hit.flowDir * (cos(dot(pPos.xz, hit.flowDir) * 14.0 - u.time * 5.0) * 0.026);
     }
     let n = normalize(vec3<f32>(-rG.x, 1.0, -rG.y));
 
@@ -525,7 +539,7 @@ fn underwaterGodRays(ro: vec3<f32>, rd: vec3<f32>, maxDist: f32) -> vec3<f32> {
         if (p.y >= WATER_Y) { break; }
         let dep = WATER_Y - p.y;
         acc = acc + pow(
-            max(smoothstep(0.28, 0.86, noise2((p.xz + wSD.xz * (dep / max(wSD.y, 0.2))) * 0.85 + vec2<f32>(u.wetData.z * 0.3, -u.wetData.z * 0.22))), 0.0),
+            max(smoothstep(0.28, 0.86, noise2((p.xz + wSD.xz * (dep / max(wSD.y, 0.2))) * 0.85 + vec2<f32>(u.time * 0.3, -u.time * 0.22))), 0.0),
             2.0
         ) * exp(-dep * 0.18) * exp(-t * 0.06);
     }
