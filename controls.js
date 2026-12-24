@@ -1,227 +1,253 @@
-// controls.js — Keyboard, mouse pointer-lock, touch joystick & HUD button controls
+// controls.js — Touch joystick, camera drag, tap-water, keyboard input, and HUD button wiring
 
-import { wrapAngle } from "./world.js";
+export const QUALITY_PRESETS = [
+    { name: "Low", qLevel: 0, dpr: 0.56 },
+    { name: "High", qLevel: 1, dpr: 0.74 },
+    { name: "Extreme", qLevel: 2, dpr: 0.92 }
+];
 
-export function createControlsSystem({
+export function createControls({
     canvas,
-    rainBtn,
-    thunderBtn,
-    boardBtn,
-    povBtn,
-    wavesBtn,
-    touchPad,
-    touchStick,
+    stormAudio,
     onToggleRain,
     onToggleThunder,
     onToggleBoard,
+    onCanBoardOrInBoat,
     onTapWater,
-    onResetHeadLook
+    onCameraDrag,
+    onQualityChange
 }) {
-    const keys = Object.create(null);
     let camYaw = 1.55;
-    let camPitch = -0.25;
-    let viewMode = 0; // 0 = 3rd-person back, 1 = 3rd-person front, 2 = 1st-person POV
+    let camPitch = 0.25;
+    let viewMode = 0;
     let wavesEnabled = true;
+    let qualityIdx = 1;
 
-    let moveX = 0;
-    let moveY = 0;
-    let touchMoveId = null;
-    let touchLookId = null;
-    let lastLookX = 0;
-    let lastLookY = 0;
-    let lookActive = false;
-    let lookDecayTimer = 0;
-    let pointerDownPos = null;
+    const unlockAudio = () => stormAudio.unlock();
+    window.addEventListener("pointerdown", unlockAudio, { passive: true });
+    window.addEventListener("touchstart", unlockAudio, { passive: true });
+    window.addEventListener("keydown", unlockAudio, { passive: true });
 
-    function syncButtons(boatInfo, envState) {
-        if (rainBtn) rainBtn.classList.toggle("active", Boolean(envState?.rainEnabled));
-        if (thunderBtn) thunderBtn.classList.toggle("active", Boolean(envState?.thunderStormEnabled));
-        if (wavesBtn) {
-            wavesBtn.textContent = `Waves: ${wavesEnabled ? "ON" : "OFF"}`;
-            wavesBtn.classList.toggle("active", wavesEnabled);
+    // Board / Leave Boat button
+    const boardBtn = document.getElementById("boardBtn");
+    const boardLabel = document.getElementById("boardLabel");
+    boardBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    boardBtn.onclick = (e) => {
+        e.stopPropagation();
+        stormAudio.unlock();
+        onToggleBoard?.();
+    };
+
+    // Virtual Joystick
+    let joyX = 0, joyY = 0, joyPointerId = null;
+    const joyBase = document.getElementById("joyBase");
+    const joyKnob = document.getElementById("joyKnob");
+    const maxJoyR = 40;
+
+    function updateJoystick(cx, cy) {
+        const r = joyBase.getBoundingClientRect();
+        let dx = cx - (r.left + r.width * 0.5);
+        let dy = cy - (r.top + r.height * 0.5);
+        const d = Math.hypot(dx, dy);
+        if (d > maxJoyR) {
+            dx = (dx / d) * maxJoyR;
+            dy = (dy / d) * maxJoyR;
         }
-        if (povBtn) {
-            povBtn.textContent = viewMode === 2 ? "POV: 1st" : viewMode === 1 ? "POV: Front" : "POV: 3rd";
-        }
-        if (boardBtn) {
-            boardBtn.textContent = boatInfo?.inBoat ? "Exit Boat" : "Board Boat";
-            boardBtn.classList.toggle("active", Boolean(boatInfo?.inBoat));
-        }
+        joyKnob.style.transform = `translate(${dx}px,${dy}px)`;
+        joyX = dx / maxJoyR;
+        joyY = dy / maxJoyR;
     }
 
-    function applyYawDelta(delta) {
-        camYaw = wrapAngle(camYaw + delta);
-    }
-
-    function cycleViewMode() {
-        viewMode = (viewMode + 1) % 3;
-        onResetHeadLook?.();
-        return viewMode;
-    }
-
-    window.addEventListener("keydown", (e) => {
-        const code = e.code;
-        keys[code] = true;
-        if (code === "KeyR") onToggleRain?.();
-        else if (code === "KeyT") onToggleThunder?.();
-        else if (code === "KeyF") onToggleBoard?.();
-        else if (code === "KeyV") cycleViewMode();
+    joyBase.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        stormAudio.unlock();
+        joyBase.setPointerCapture(e.pointerId);
+        joyPointerId = e.pointerId;
+        updateJoystick(e.clientX, e.clientY);
     });
-
-    window.addEventListener("keyup", (e) => {
-        keys[e.code] = false;
+    joyBase.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== joyPointerId) return;
+        e.stopPropagation();
+        updateJoystick(e.clientX, e.clientY);
     });
+    const resetJoy = (e) => {
+        if (e.pointerId !== joyPointerId) return;
+        joyPointerId = null;
+        joyX = 0;
+        joyY = 0;
+        joyKnob.style.transform = "translate(0,0)";
+    };
+    joyBase.addEventListener("pointerup", resetJoy);
+    joyBase.addEventListener("pointercancel", resetJoy);
 
-    rainBtn?.addEventListener("click", () => onToggleRain?.());
-    thunderBtn?.addEventListener("click", () => onToggleThunder?.());
-    boardBtn?.addEventListener("click", () => onToggleBoard?.());
-    povBtn?.addEventListener("click", () => cycleViewMode());
-    wavesBtn?.addEventListener("click", () => {
-        wavesEnabled = !wavesEnabled;
-    });
+    // Jump & Dive Action Pad
+    let jumpHeld = false, diveHeld = false;
+    const jumpBtn = document.getElementById("jumpBtn");
+    const diveBtn = document.getElementById("diveBtn");
 
-    canvas?.addEventListener("pointerdown", (e) => {
-        pointerDownPos = { x: e.clientX, y: e.clientY, time: performance.now() };
-        if (e.pointerType === "mouse") {
-            lookActive = true;
-            lookDecayTimer = 0.65;
-            if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-                try { canvas.requestPointerLock(); } catch {}
-            }
-        }
-    });
-
-    window.addEventListener("pointermove", (e) => {
-        if (document.pointerLockElement === canvas) {
-            camYaw = wrapAngle(camYaw - e.movementX * 0.0032);
-            camPitch = Math.max(-1.25, Math.min(1.25, camPitch + e.movementY * 0.0032));
-            lookActive = true;
-            lookDecayTimer = 0.65;
-        } else if (e.pointerType === "mouse" && (e.buttons & 1)) {
-            camYaw = wrapAngle(camYaw - e.movementX * 0.0042);
-            camPitch = Math.max(-1.25, Math.min(1.25, camPitch + e.movementY * 0.0042));
-            lookActive = true;
-            lookDecayTimer = 0.65;
-        }
-    });
-
-    window.addEventListener("pointerup", (e) => {
-        if (pointerDownPos) {
-            const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-            const dt = performance.now() - pointerDownPos.time;
-            if (dist < 10 && dt < 280) {
-                onTapWater?.(e.clientX, e.clientY, canvas.getBoundingClientRect());
-            }
-        }
-        pointerDownPos = null;
-    });
-
-    function updateStickVisual(dx, dy) {
-        if (!touchStick) return;
-        const maxR = 34;
-        const l = Math.hypot(dx, dy);
-        const s = l > maxR ? maxR / l : 1;
-        touchStick.style.transform = `translate(${(dx * s).toFixed(1)}px, ${(dy * s).toFixed(1)}px)`;
-    }
-
-    canvas?.addEventListener("touchstart", (e) => {
-        for (const t of e.changedTouches) {
-            const rect = touchPad?.getBoundingClientRect();
-            const inPad = rect && t.clientX >= rect.left - 16 && t.clientX <= rect.right + 16 &&
-                t.clientY >= rect.top - 16 && t.clientY <= rect.bottom + 16;
-            if (inPad && touchMoveId === null) {
-                touchMoveId = t.identifier;
-                const cx = rect.left + rect.width * 0.5;
-                const cy = rect.top + rect.height * 0.5;
-                const dx = t.clientX - cx;
-                const dy = t.clientY - cy;
-                moveX = Math.max(-1, Math.min(1, dx / 36));
-                moveY = Math.max(-1, Math.min(1, dy / 36));
-                updateStickVisual(dx, dy);
-            } else if (touchLookId === null) {
-                touchLookId = t.identifier;
-                lastLookX = t.clientX;
-                lastLookY = t.clientY;
-                lookActive = true;
-                lookDecayTimer = 0.65;
-            }
-        }
-    }, { passive: true });
-
-    window.addEventListener("touchmove", (e) => {
-        for (const t of e.changedTouches) {
-            if (t.identifier === touchMoveId && touchPad) {
-                const rect = touchPad.getBoundingClientRect();
-                const dx = t.clientX - (rect.left + rect.width * 0.5);
-                const dy = t.clientY - (rect.top + rect.height * 0.5);
-                moveX = Math.max(-1, Math.min(1, dx / 36));
-                moveY = Math.max(-1, Math.min(1, dy / 36));
-                updateStickVisual(dx, dy);
-            } else if (t.identifier === touchLookId) {
-                const dx = t.clientX - lastLookX;
-                const dy = t.clientY - lastLookY;
-                lastLookX = t.clientX;
-                lastLookY = t.clientY;
-                camYaw = wrapAngle(camYaw - dx * 0.0055);
-                camPitch = Math.max(-1.25, Math.min(1.25, camPitch + dy * 0.0055));
-                lookActive = true;
-                lookDecayTimer = 0.65;
-            }
-        }
-    }, { passive: true });
-
-    function releaseTouches(e) {
-        for (const t of e.changedTouches) {
-            if (t.identifier === touchMoveId) {
-                touchMoveId = null;
-                moveX = 0;
-                moveY = 0;
-                updateStickVisual(0, 0);
-            } else if (t.identifier === touchLookId) {
-                touchLookId = null;
-            }
-        }
-    }
-
-    window.addEventListener("touchend", releaseTouches, { passive: true });
-    window.addEventListener("touchcancel", releaseTouches, { passive: true });
-
-    function sampleInput(dt) {
-        if (lookDecayTimer > 0) {
-            lookDecayTimer = Math.max(0, lookDecayTimer - dt);
-            if (lookDecayTimer === 0) lookActive = false;
-        }
-
-        let kx = 0;
-        let ky = 0;
-        if (keys["KeyA"] || keys["ArrowLeft"]) kx -= 1;
-        if (keys["KeyD"] || keys["ArrowRight"]) kx += 1;
-        if (keys["KeyW"] || keys["ArrowUp"]) ky -= 1;
-        if (keys["KeyS"] || keys["ArrowDown"]) ky += 1;
-
-        const outMoveX = Math.abs(kx) > 0 ? kx : moveX;
-        const outMoveY = Math.abs(ky) > 0 ? ky : moveY;
-        const wantJump = Boolean(keys["Space"]);
-        const wantDive = Boolean(keys["ShiftLeft"] || keys["ShiftRight"] || keys["KeyC"]);
-
-        return {
-            moveX: outMoveX,
-            moveY: outMoveY,
-            wantJump,
-            wantDive,
-            camYaw,
-            camPitch,
-            viewMode,
-            lookActive,
-            wavesEnabled
+    function bindHold(el, fn) {
+        el.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+            stormAudio.unlock();
+            fn(true);
+            el.classList.add("pressed");
+        });
+        const rel = () => {
+            fn(false);
+            el.classList.remove("pressed");
         };
+        el.addEventListener("pointerup", rel);
+        el.addEventListener("pointercancel", rel);
+        el.addEventListener("pointerleave", rel);
+    }
+    bindHold(jumpBtn, (v) => { jumpHeld = v; });
+    bindHold(diveBtn, (v) => { diveHeld = v; });
+
+    // Keyboard
+    const keys = new Set();
+    window.addEventListener("keydown", (e) => {
+        keys.add(e.code);
+        if ((e.code === "KeyE" || e.code === "KeyF") && onCanBoardOrInBoat?.()) {
+            boardBtn.click();
+        }
+    });
+    window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+    // Camera Look Drag & Tap Water
+    let lookPointerId = null, lastLX = 0, lastLY = 0, tapSX = 0, tapSY = 0, tapMoved = false;
+
+    canvas.addEventListener("pointerdown", (e) => {
+        stormAudio.unlock();
+        if (lookPointerId !== null) return;
+        canvas.setPointerCapture(e.pointerId);
+        lookPointerId = e.pointerId;
+        lastLX = e.clientX;
+        lastLY = e.clientY;
+        tapSX = e.clientX;
+        tapSY = e.clientY;
+        tapMoved = false;
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== lookPointerId) return;
+        const dx = e.clientX - lastLX;
+        const dy = e.clientY - lastLY;
+        lastLX = e.clientX;
+        lastLY = e.clientY;
+        if (Math.hypot(e.clientX - tapSX, e.clientY - tapSY) > 6) {
+            tapMoved = true;
+            onCameraDrag?.();
+        }
+        camYaw -= dx * 0.0065;
+        camPitch = Math.max(-1.35, Math.min(1.3, camPitch + dy * 0.0055));
+    });
+
+    canvas.addEventListener("pointerup", (e) => {
+        if (e.pointerId === lookPointerId) {
+            if (!tapMoved) onTapWater?.(e.clientX, e.clientY);
+            lookPointerId = null;
+        }
+    });
+
+    canvas.addEventListener("pointercancel", (e) => {
+        if (e.pointerId === lookPointerId) lookPointerId = null;
+    });
+
+    // Top Control Buttons
+    const rainBtn = document.getElementById("rainBtn");
+    const thunderBtn = document.getElementById("thunderBtn");
+    const viewBtn = document.getElementById("viewBtn");
+    const soundBtn = document.getElementById("soundBtn");
+    const waveBtn = document.getElementById("waves");
+    const qualityBtn = document.getElementById("quality");
+    const fullscreenBtn = document.getElementById("fullscreen");
+
+    rainBtn.onclick = () => {
+        stormAudio.unlock();
+        const active = onToggleRain?.();
+        rainBtn.classList.toggle("active", Boolean(active));
+    };
+
+    thunderBtn.onclick = () => {
+        stormAudio.unlock();
+        const active = onToggleThunder?.();
+        thunderBtn.classList.toggle("active", Boolean(active));
+    };
+
+    const viewLabels = ["3rd Back", "3rd Front", "1st Person"];
+    viewBtn.onclick = () => {
+        viewMode = (viewMode + 1) % 3;
+        viewBtn.textContent = viewLabels[viewMode];
+        viewBtn.classList.toggle("active", viewMode !== 2);
+    };
+
+    soundBtn.onclick = () => {
+        stormAudio.unlock();
+        const next = !stormAudio.enabled;
+        stormAudio.setEnabled(next);
+        soundBtn.classList.toggle("active", next);
+        soundBtn.style.opacity = next ? "1" : "0.55";
+    };
+
+    waveBtn.onclick = () => {
+        wavesEnabled = !wavesEnabled;
+        waveBtn.classList.toggle("active", wavesEnabled);
+    };
+
+    qualityBtn.onclick = () => {
+        qualityIdx = (qualityIdx + 1) % QUALITY_PRESETS.length;
+        qualityBtn.textContent = QUALITY_PRESETS[qualityIdx].name;
+        onQualityChange?.(QUALITY_PRESETS[qualityIdx]);
+    };
+
+    fullscreenBtn.onclick = async () => {
+        try {
+            if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+            else await document.exitFullscreen();
+        } catch {}
+    };
+
+    function getInput() {
+        let moveX = joyX;
+        let moveY = joyY;
+        if (keys.has("KeyW") || keys.has("ArrowUp")) moveY -= 1;
+        if (keys.has("KeyS") || keys.has("ArrowDown")) moveY += 1;
+        if (keys.has("KeyA") || keys.has("ArrowLeft")) moveX -= 1;
+        if (keys.has("KeyD") || keys.has("ArrowRight")) moveX += 1;
+
+        const mag = Math.hypot(moveX, moveY);
+        if (mag > 1) {
+            moveX /= mag;
+            moveY /= mag;
+        }
+
+        const wantJump = jumpHeld || keys.has("Space");
+        const wantDive = diveHeld || keys.has("ShiftLeft") || keys.has("ShiftRight") || keys.has("KeyC");
+        return { moveX, moveY, wantJump, wantDive };
+    }
+
+    function updateBoardButton(boatInfo) {
+        if (boatInfo.inBoat) {
+            boardBtn.classList.add("visible", "in-boat");
+            boardLabel.textContent = "Leave Boat";
+        } else if (boatInfo.canBoard) {
+            boardBtn.classList.add("visible");
+            boardBtn.classList.remove("in-boat");
+            boardLabel.textContent = "Board Boat";
+        } else {
+            boardBtn.classList.remove("visible", "in-boat");
+        }
     }
 
     return {
-        sampleInput,
-        applyYawDelta,
-        cycleViewMode,
+        getInput,
+        updateBoardButton,
+        getCameraAngles: () => ({ camYaw, camPitch }),
+        setCamYaw: (val) => { camYaw = val; },
+        addCamYaw: (delta) => { camYaw += delta; },
         getViewMode: () => viewMode,
-        syncButtons
+        isWavesEnabled: () => wavesEnabled,
+        getQualityPreset: () => QUALITY_PRESETS[qualityIdx],
+        isLookActive: () => lookPointerId !== null
     };
 }
