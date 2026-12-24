@@ -28,7 +28,6 @@ export function createControls({
     window.addEventListener("touchstart", unlockAudio, { passive: true });
     window.addEventListener("keydown", unlockAudio, { passive: true });
 
-    // Board / Leave Boat button
     const boardBtn = document.getElementById("boardBtn");
     const boardLabel = document.getElementById("boardLabel");
     boardBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -38,7 +37,6 @@ export function createControls({
         onToggleBoard?.();
     };
 
-    // Virtual Joystick
     let joyX = 0, joyY = 0, joyPointerId = null;
     const joyBase = document.getElementById("joyBase");
     const joyKnob = document.getElementById("joyKnob");
@@ -80,7 +78,6 @@ export function createControls({
     joyBase.addEventListener("pointerup", resetJoy);
     joyBase.addEventListener("pointercancel", resetJoy);
 
-    // Jump & Dive Action Pad
     let jumpHeld = false, diveHeld = false;
     const jumpBtn = document.getElementById("jumpBtn");
     const diveBtn = document.getElementById("diveBtn");
@@ -103,7 +100,6 @@ export function createControls({
     bindHold(jumpBtn, (v) => { jumpHeld = v; });
     bindHold(diveBtn, (v) => { diveHeld = v; });
 
-    // Keyboard
     const keys = new Set();
     window.addEventListener("keydown", (e) => {
         keys.add(e.code);
@@ -113,7 +109,6 @@ export function createControls({
     });
     window.addEventListener("keyup", (e) => keys.delete(e.code));
 
-    // Camera Look Drag & Tap Water
     let lookPointerId = null, lastLX = 0, lastLY = 0, tapSX = 0, tapSY = 0, tapMoved = false;
 
     canvas.addEventListener("pointerdown", (e) => {
@@ -153,7 +148,6 @@ export function createControls({
         if (e.pointerId === lookPointerId) lookPointerId = null;
     });
 
-    // Top Control Buttons
     const rainBtn = document.getElementById("rainBtn");
     const thunderBtn = document.getElementById("thunderBtn");
     const viewBtn = document.getElementById("viewBtn");
