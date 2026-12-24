@@ -55,12 +55,13 @@
 const loadingEl = document.getElementById("loading");
 window.addEventListener("error", (e) => {
     loadingEl.style.display = "flex";
-    loadingEl.textContent = "Script error: " + (e.message || e.filename || "unknown");
+    const file = (e.filename || "unknown").split("/").pop();
+    loadingEl.textContent = `Script error in ${file} (line ${e.lineno}:${e.colno}):\n${e.message}`;
 });
 window.addEventListener("unhandledrejection", (e) => {
     const r = e.reason;
     loadingEl.style.display = "flex";
-    loadingEl.textContent = "Promise error: " + (r && r.message ? r.message : String(r || "unknown"));
+    loadingEl.textContent = "Promise error:\n" + (r && r.stack ? r.stack : (r && r.message ? r.message : String(r || "unknown")));
 });
 </script>
 <script type="module" src="./main.js"></script>
