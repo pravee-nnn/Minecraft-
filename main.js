@@ -317,7 +317,7 @@ async function start() {
                 logLoad(msg, "title");
                 logLoad(msg);
             }),
-            15000,
+            45000,
             null
         );
     } catch (e) {
