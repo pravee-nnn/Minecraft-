@@ -81,7 +81,7 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
 
 @fragment fn fsBoat(in: VSOut) -> @location(0) vec4<f32> {
     let texel = textureSample(boatTex, boatSampler, in.uv);
-    if (texel.a < 0.05) { discard; }
+    if (texel.a < 0.02) { discard; }
 
     let toCam = bp.camPos.xyz - in.worldPos;
     let dist = length(toCam);
@@ -585,7 +585,11 @@ export function createBoatSystem({
                     }
 
                     meshReady = Boolean(groupsData.hull.buffer);
-                    logLoad("Loaded boat mesh: " + p + " (" + groupsData.hull.count + " hull verts)", "ok");
+                    logLoad(
+                        "Loaded boat mesh: " + p + " (hull:" + groupsData.hull.count +
+                        " L:" + groupsData.paddle_left.count + " R:" + groupsData.paddle_right.count + ")",
+                        "ok"
+                    );
                     return;
                 } catch (err) {
                     logLoad("boat_mesh.json error (" + p + "): " + err.message, "warn");
