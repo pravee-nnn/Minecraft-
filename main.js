@@ -392,6 +392,7 @@ async function start() {
         return sharedDepthView;
     }
 
+    // Modular Gameplay Systems
     const waterSys = createWaterSystem({ MAX_RIPPLES, WATER_Y });
     const envSys = createEnvironmentSystem({ stormAudio, WATER_Y, thunderBtn });
 
