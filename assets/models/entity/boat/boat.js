@@ -888,4 +888,27 @@ export function createBoatSystem({
         });
         pass.setPipeline(pipeline);
 
-        for (const { grp
+        for (const { grp, bg } of [
+            { grp: groupsData.hull, bg: bindGroups[0] },
+            { grp: groupsData.paddle_left, bg: bindGroups[1] },
+            { grp: groupsData.paddle_right, bg: bindGroups[2] }
+        ]) {
+            if (!grp.buffer || grp.count === 0 || !bg) continue;
+            pass.setBindGroup(0, bg);
+            pass.setVertexBuffer(0, grp.buffer);
+            pass.draw(grp.count);
+        }
+        pass.end();
+    }
+
+    function resize() {}
+
+    return {
+        update,
+        toggleBoard,
+        resolvePlayerCollision,
+        renderRasterPass,
+        getRenderState: () => ({ bx, by, bz, boatYaw, pitch, roll, speed, inBoat, canBoard, paddleEquip, hideWgslBoat: meshReady ? 1 : 0, meshReady }),
+        resize
+    };
+}
