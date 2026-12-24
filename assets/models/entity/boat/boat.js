@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/boat/boat.js - Exact boat_mesh.json rasterizer + boat.png (with wood fallback) + wave buoyancy & collision
+// assets/models/entity/boat/boat.js - Exact boat_mesh.json rasterizer + boat.png (import.meta.url resolved) + wave buoyancy & collision
 
 import { withTimeout } from "../../../../world.js";
 
@@ -457,7 +457,6 @@ export function createBoatSystem({
                 addressModeV: "repeat"
             });
 
-            // Always bind a wood fallback immediately so boat_mesh.json renders even if boat.png fails
             boatTexView = makeFallbackWoodTexView(device);
 
             bindGroupLayout = device.createBindGroupLayout({
@@ -504,10 +503,10 @@ export function createBoatSystem({
 
         const texPromise = (async () => {
             const candidates = [
+                new URL("../../../textures/entity/boat/boat.png", import.meta.url).href,
                 "./assets/textures/entity/boat/boat.png",
                 "assets/textures/entity/boat/boat.png",
-                "./boat.png",
-                "boat.png"
+                "./boat.png"
             ];
             for (const p of candidates) {
                 try {
@@ -535,10 +534,10 @@ export function createBoatSystem({
 
         const meshPromise = (async () => {
             const meshCandidates = [
+                new URL("./boat_mesh.json", import.meta.url).href,
                 "./assets/models/entity/boat/boat_mesh.json",
                 "assets/models/entity/boat/boat_mesh.json",
-                "./boat_mesh.json",
-                "boat_mesh.json"
+                "./boat_mesh.json"
             ];
             for (const p of meshCandidates) {
                 try {
