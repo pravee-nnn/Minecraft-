@@ -1,6 +1,11 @@
-// textures.js — Parallel PBR block & Steve texture loader with live diagnostic logging and mipmapped 33-layer 2D texture array
+// @ts-nocheck
+// textures.js — Fast parallel PBR texture array loader with live HTTP error diagnostics
 
 import { withTimeout } from "./world.js";
+
+const logLoad = (msg, type = "info") => {
+    if (window.__logLoad) window.__logLoad(msg, type);
+};
 
 function smoothHeightField(src, size, rad) {
     const tmp = new Float32Array(size * size);
@@ -29,25 +34,14 @@ function smoothHeightField(src, size, rad) {
     return dst;
 }
 
-async function fetchBitmap(paths, label = "") {
-    for (const p of paths) {
-        try {
-            const r = await withTimeout(fetch(p), 1600, null);
-            if (!r || !r.ok) continue;
-            const bmp = await withTimeout(createImageBitmap(await r.blob()), 1600, null);
-            if (bmp) return { bmp, url: p };
-        } catch {}
-    }
-    if (label) {
-        window.__logLoad?.(`Missing texture (using fallback): ${label}`, "warn");
-    }
-    return { bmp: null, url: null };
-}
-
 function blockPaths(names) {
     const out = [];
     for (const n of names) {
-        out.push(`./assets/textures/block/${n}`, `./${n}`);
+        out.push(
+            `./assets/textures/block/${n}`,
+            `./assets/textures/blocks/${n}`,
+            `./${n}`
+        );
     }
     return out;
 }
@@ -55,7 +49,11 @@ function blockPaths(names) {
 function stevePaths(names) {
     const out = [];
     for (const n of names) {
-        out.push(`./assets/textures/entity/steve/${n}`, `./${n}`);
+        out.push(
+            `./assets/textures/entity/steve/${n}`,
+            `./assets/textures/entities/steve/${n}`,
+            `./${n}`
+        );
     }
     return out;
 }
@@ -89,19 +87,22 @@ function drawFallbackSteveBodyBack(c, s) {
     c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s);
 }
 
+const nextFrameYield = () => new Promise((r) => setTimeout(r, 0));
+
 export async function buildTextureArray(device, onStatus) {
     const setStatus = (msg) => {
         if (onStatus) onStatus(msg);
     };
 
     const layerCount = 33;
-    let texSize = 1024;
+    const isMobile = (navigator.maxTouchPoints > 0) || Math.min(window.innerWidth, window.innerHeight) < 820;
+    let texSize = isMobile ? 512 : 1024;
     let mipLevels = Math.floor(Math.log2(texSize)) + 1;
     let texArray = null;
 
     try {
         texArray = device.createTexture({
-            label: "OG PBR Array (1024)",
+            label: `OG PBR Array (${texSize})`,
             size: [texSize, texSize, layerCount],
             mipLevelCount: mipLevels,
             format: "rgba8unorm",
@@ -118,8 +119,31 @@ export async function buildTextureArray(device, onStatus) {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
         });
     }
+    logLoad(`Allocated ${texSize}x${texSize}x${layerCount} PBR texture array`, "ok");
 
-    window.__logLoad?.(`Allocated ${texSize}x${texSize}x${layerCount} PBR texture array`, "ok");
+    let loggedFirstError = false;
+    async function fetchBitmap(paths, label) {
+        let lastErr = "no response";
+        for (const p of paths) {
+            try {
+                const r = await withTimeout(fetch(p), 2500, null);
+                if (!r) { lastErr = `timeout on ${p}`; continue; }
+                if (!r.ok) { lastErr = `HTTP ${r.status} on ${p}`; continue; }
+                const blob = await withTimeout(r.blob(), 2500, null);
+                if (!blob) { lastErr = `blob timeout on ${p}`; continue; }
+                const bmp = await withTimeout(createImageBitmap(blob), 2500, null);
+                if (bmp) return bmp;
+                lastErr = `decode failed on ${p}`;
+            } catch (e) {
+                lastErr = `${e.message || e} on ${p}`;
+            }
+        }
+        if (!loggedFirstError) {
+            loggedFirstError = true;
+            logLoad(`First texture error (${label}): ${lastErr}`, "err");
+        }
+        return null;
+    }
 
     const workCanvas = document.createElement("canvas");
     workCanvas.width = texSize;
@@ -135,9 +159,26 @@ export async function buildTextureArray(device, onStatus) {
             mipCanvas.width = cur;
             mipCanvas.height = cur;
             mipCtx.imageSmoothingEnabled = true;
-            mipCtx.imageSmoothingQuality = "high";
+            mipCtx.imageSmoothingQuality = "medium";
             mipCtx.clearRect(0, 0, cur, cur);
             mipCtx.drawImage(workCanvas, 0, 0, cur, cur);
+            device.queue.copyExternalImageToTexture(
+                { source: mipCanvas },
+                { texture: texArray, mipLevel: l, origin: [0, 0, layer] },
+                [cur, cur]
+            );
+            cur = Math.max(1, cur >> 1);
+        }
+    }
+
+    function uploadSolidFallback(layer, rgba) {
+        const fill = `rgba(${rgba[0]},${rgba[1]},${rgba[2]},${rgba[3] / 255})`;
+        let cur = texSize;
+        for (let l = 0; l < mipLevels; l++) {
+            mipCanvas.width = cur;
+            mipCanvas.height = cur;
+            mipCtx.fillStyle = fill;
+            mipCtx.fillRect(0, 0, cur, cur);
             device.queue.copyExternalImageToTexture(
                 { source: mipCanvas },
                 { texture: texArray, mipLevel: l, origin: [0, 0, layer] },
@@ -166,200 +207,158 @@ export async function buildTextureArray(device, onStatus) {
     let loadedFiles = 0;
     let totalFiles = 0;
 
-    function commitBitmapLayer(layer, bmp, fb) {
-        workCtx.clearRect(0, 0, texSize, texSize);
+    // 1. Base block textures (fetched in parallel)
+    setStatus("Loading base block textures...");
+    const baseDefs = [
+        { layer: 0,  names: ["seasoiltop.png"],                             fb: [155, 145, 118, 255], label: "seasoiltop.png" },
+        { layer: 1,  names: ["seasoilside.png"],                            fb: [120, 108, 86, 255],  label: "seasoilside.png" },
+        { layer: 2,  names: ["1000201365_basecolor.png", "farmlandtop.png"],fb: [102, 72, 48, 255],   label: "1000201365_basecolor.png" },
+        { layer: 3,  names: ["farmlandside.png"],                           fb: [118, 86, 58, 255],   label: "farmlandside.png" },
+        { layer: 4,  names: ["Podzoltop.png", "podzoltop.png"],             fb: [112, 82, 46, 255],   label: "Podzoltop.png" },
+        { layer: 5,  names: ["Podzolside.png", "podzolside.png"],           fb: [104, 76, 50, 255],   label: "Podzolside.png" },
+        { layer: 6,  names: ["1000200237_basecolor.png"],                   fb: [74, 134, 46, 255],   label: "1000200237_basecolor.png" },
+        { layer: 7,  names: ["1000200237_normal.png"],                      fb: [128, 128, 255, 255], label: "1000200237_normal.png" },
+        { layer: 9,  names: ["1000200235_basecolor.png"],                   fb: [96, 118, 64, 255],   label: "1000200235_basecolor.png" },
+        { layer: 12, names: ["bottomgrass.png"],                            fb: [110, 82, 56, 255],   label: "bottomgrass.png" }
+    ];
+
+    totalFiles += baseDefs.length;
+    const baseBitmaps = await Promise.all(baseDefs.map((d) => fetchBitmap(blockPaths(d.names), d.label)));
+
+    const farmLum = new Uint8Array(pixelCount);
+    farmLum.fill(80);
+    let baseOk = 0;
+
+    for (let idx = 0; idx < baseDefs.length; idx++) {
+        const def = baseDefs[idx];
+        const bmp = baseBitmaps[idx];
         if (bmp) {
+            baseOk++;
             loadedFiles++;
+            workCtx.clearRect(0, 0, texSize, texSize);
             workCtx.drawImage(bmp, 0, 0, texSize, texSize);
+            if (def.layer === 2) {
+                const fd = workCtx.getImageData(0, 0, texSize, texSize).data;
+                for (let i = 0; i < pixelCount; i++) {
+                    farmLum[i] = Math.round(fd[i * 4] * 0.3 + fd[i * 4 + 1] * 0.59 + fd[i * 4 + 2] * 0.11);
+                }
+            }
+            uploadMipmapped(def.layer);
+            if (def.layer === 7) uploadMipmapped(10); // share grass normal for grass side
             bmp.close();
         } else {
-            workCtx.fillStyle = `rgba(${fb[0]},${fb[1]},${fb[2]},${fb[3] / 255})`;
-            workCtx.fillRect(0, 0, texSize, texSize);
+            logLoad(`Missing texture (fallback): ${def.label}`, "warn");
+            uploadSolidFallback(def.layer, def.fb);
+            if (def.layer === 7) uploadSolidFallback(10, def.fb);
         }
-        uploadMipmapped(layer);
     }
+    logLoad(`Base block textures uploaded (${baseOk}/${baseDefs.length})`, baseOk > 0 ? "ok" : "warn");
+    await nextFrameYield();
 
-    // 1. Fetch base block textures in parallel
-    setStatus("Loading base block textures...");
-    totalFiles += 10;
-    const [
-        seaTopR, seaSideR, farmBaseR, farmSideR,
-        podzTopR, podzSideR, grassBaseR, grassNormR,
-        grassSideR, bottomGrassR
-    ] = await Promise.all([
-        fetchBitmap(blockPaths(["seasoiltop.png"]), "seasoiltop.png"),
-        fetchBitmap(blockPaths(["seasoilside.png"]), "seasoilside.png"),
-        fetchBitmap(blockPaths(["1000201365_basecolor.png", "farmlandtop.png"]), "1000201365_basecolor.png"),
-        fetchBitmap(blockPaths(["farmlandside.png"]), "farmlandside.png"),
-        fetchBitmap(blockPaths(["Podzoltop.png", "podzoltop.png"]), "Podzoltop.png"),
-        fetchBitmap(blockPaths(["Podzolside.png", "podzolside.png"]), "Podzolside.png"),
-        fetchBitmap(blockPaths(["1000200237_basecolor.png"]), "1000200237_basecolor.png"),
-        fetchBitmap(blockPaths(["1000200237_normal.png"]), "1000200237_normal.png"),
-        fetchBitmap(blockPaths(["1000200235_basecolor.png"]), "1000200235_basecolor.png"),
-        fetchBitmap(blockPaths(["bottomgrass.png"]), "bottomgrass.png")
-    ]);
-
-    commitBitmapLayer(0, seaTopR.bmp, [155, 145, 118, 255]);
-    commitBitmapLayer(1, seaSideR.bmp, [120, 108, 86, 255]);
-
-    // Farmland basecolor + luminance fallback
-    workCtx.clearRect(0, 0, texSize, texSize);
-    if (farmBaseR.bmp) {
-        loadedFiles++;
-        workCtx.drawImage(farmBaseR.bmp, 0, 0, texSize, texSize);
-        farmBaseR.bmp.close();
-    } else {
-        workCtx.fillStyle = "rgb(102,72,48)";
-        workCtx.fillRect(0, 0, texSize, texSize);
-    }
-    const farmLum = new Uint8Array(pixelCount);
-    const farmData = workCtx.getImageData(0, 0, texSize, texSize).data;
-    for (let i = 0; i < pixelCount; i++) {
-        farmLum[i] = Math.round(farmData[i * 4] * 0.3 + farmData[i * 4 + 1] * 0.59 + farmData[i * 4 + 2] * 0.11);
-    }
-    uploadMipmapped(2);
-
-    commitBitmapLayer(3, farmSideR.bmp, [118, 86, 58, 255]);
-    commitBitmapLayer(4, podzTopR.bmp, [112, 82, 46, 255]);
-    commitBitmapLayer(5, podzSideR.bmp, [104, 76, 50, 255]);
-    commitBitmapLayer(6, grassBaseR.bmp, [74, 134, 46, 255]);
-
-    // Upload grass normal to both layer 7 (top) and layer 10 (side)
-    workCtx.clearRect(0, 0, texSize, texSize);
-    if (grassNormR.bmp) {
-        loadedFiles++;
-        workCtx.drawImage(grassNormR.bmp, 0, 0, texSize, texSize);
-        grassNormR.bmp.close();
-    } else {
-        workCtx.fillStyle = "rgb(128,128,255)";
-        workCtx.fillRect(0, 0, texSize, texSize);
-    }
-    uploadMipmapped(7);
-    uploadMipmapped(10);
-
-    commitBitmapLayer(9, grassSideR.bmp, [96, 118, 64, 255]);
-    commitBitmapLayer(12, bottomGrassR.bmp, [110, 82, 56, 255]);
-    window.__logLoad?.(`Base block textures uploaded (${loadedFiles}/${totalFiles})`, "ok");
-
-    // 2. Fetch Grass PBR maps (1000200237_*) in parallel
+    // 2. Grass PBR maps (parallel)
     setStatus("Loading Grass PBR maps...");
     totalFiles += 5;
-    const [gAoR, gRR, gMR, gHR, gBR] = await Promise.all([
-        fetchBitmap(blockPaths(["1000200237_ao.png"]), "1000200237_ao.png"),
-        fetchBitmap(blockPaths(["1000200237_roughness.png"]), "1000200237_roughness.png"),
-        fetchBitmap(blockPaths(["1000200237_metallic.png"]), "1000200237_metallic.png"),
-        fetchBitmap(blockPaths(["1000200237_height.png"]), "1000200237_height.png"),
-        fetchBitmap(blockPaths(["1000200237_bump.png"]), "1000200237_bump.png")
-    ]);
-
-    let gAo = bitmapToGray(gAoR.bmp);
-    let gR  = bitmapToGray(gRR.bmp);
-    let gM  = bitmapToGray(gMR.bmp);
-    let gH  = bitmapToGray(gHR.bmp);
-    let gB  = bitmapToGray(gBR.bmp);
-    const gOk = [gAo, gR, gM, gH, gB].filter(Boolean).length;
-    loadedFiles += gOk;
+    const grassNames = ["1000200237_ao.png", "1000200237_roughness.png", "1000200237_metallic.png", "1000200237_height.png", "1000200237_bump.png"];
+    const grassBmps = await Promise.all(grassNames.map((n) => fetchBitmap(blockPaths([n]), n)));
+    const [gAo, gR, gM, gH, gB] = grassBmps.map(bitmapToGray);
+    const grassOk = [gAo, gR, gM, gH, gB].filter(Boolean).length;
+    loadedFiles += grassOk;
 
     const pImg = workCtx.createImageData(texSize, texSize);
     const dst = pImg.data;
-    for (let i = 0; i < pixelCount; i++) {
-        const o = i * 4;
-        dst[o]     = gAo ? gAo[i] : 255;
-        dst[o + 1] = gR ? gR[i] : 205;
-        dst[o + 2] = gM ? gM[i] : 0;
-        dst[o + 3] = gH && gB ? Math.round(gH[i] * 0.65 + gB[i] * 0.35) : gH ? gH[i] : gB ? gB[i] : 128;
+    if (grassOk > 0) {
+        for (let i = 0; i < pixelCount; i++) {
+            const o = i * 4;
+            dst[o]     = gAo ? gAo[i] : 255;
+            dst[o + 1] = gR ? gR[i] : 205;
+            dst[o + 2] = gM ? gM[i] : 0;
+            dst[o + 3] = gH && gB ? Math.round(gH[i] * 0.65 + gB[i] * 0.35) : gH ? gH[i] : gB ? gB[i] : 128;
+        }
+        workCtx.putImageData(pImg, 0, 0);
+        uploadMipmapped(8);
+        uploadMipmapped(11);
+    } else {
+        uploadSolidFallback(8, [255, 205, 0, 128]);
+        uploadSolidFallback(11, [255, 205, 0, 128]);
     }
-    workCtx.putImageData(pImg, 0, 0);
-    uploadMipmapped(8);
-    uploadMipmapped(11);
-    gAo = gR = gM = gH = gB = null;
-    window.__logLoad?.(`Grass PBR maps loaded: ${gOk}/5`, gOk === 5 ? "ok" : "warn");
+    logLoad(`Grass PBR maps loaded: ${grassOk}/5`, grassOk > 0 ? "ok" : "warn");
+    await nextFrameYield();
 
-    // 3. Fetch Farmland PBR maps (1000201365_*) in parallel
+    // 3. Farmland Normal & Packed PBR (parallel)
     setStatus("Loading Farmland PBR maps...");
     totalFiles += 6;
-    const [fNormR, fAoR, fRR, fMR, fHR, fBR] = await Promise.all([
-        fetchBitmap(blockPaths(["1000201365_normal.png"]), "1000201365_normal.png"),
-        fetchBitmap(blockPaths(["1000201365_ao.png"]), "1000201365_ao.png"),
-        fetchBitmap(blockPaths(["1000201365_roughness.png"]), "1000201365_roughness.png"),
-        fetchBitmap(blockPaths(["1000201365_metallic.png"]), "1000201365_metallic.png"),
-        fetchBitmap(blockPaths(["1000201365_height.png"]), "1000201365_height.png"),
-        fetchBitmap(blockPaths(["1000201365_bump.png"]), "1000201365_bump.png")
-    ]);
-
-    commitBitmapLayer(31, fNormR.bmp, [128, 128, 255, 255]);
-    let fAo = bitmapToGray(fAoR.bmp);
-    let fR  = bitmapToGray(fRR.bmp);
-    let fM  = bitmapToGray(fMR.bmp);
-    let fH  = bitmapToGray(fHR.bmp);
-    let fB  = bitmapToGray(fBR.bmp);
-    const fOk = [fAo, fR, fM, fH, fB].filter(Boolean).length;
-    loadedFiles += fOk;
-
-    const rawH = new Float32Array(pixelCount);
-    for (let i = 0; i < pixelCount; i++) rawH[i] = fH ? fH[i] : fB ? fB[i] : farmLum[i];
-    const smH = smoothHeightField(rawH, texSize, texSize >= 1024 ? 4 : 2);
-    const hist = new Uint32Array(256);
-    for (let i = 0; i < pixelCount; i++) hist[Math.max(0, Math.min(255, Math.round(smH[i])))]++;
-
-    let aL = 0, pL = 0;
-    for (let b = 0; b < 256; b++) {
-        aL += hist[b];
-        if (aL >= pixelCount * 0.02) { pL = b; break; }
+    const farmNames = [
+        "1000201365_normal.png", "1000201365_ao.png", "1000201365_roughness.png",
+        "1000201365_metallic.png", "1000201365_height.png", "1000201365_bump.png"
+    ];
+    const [fNormBmp, ...farmPbrBmps] = await Promise.all(farmNames.map((n) => fetchBitmap(blockPaths([n]), n)));
+    if (fNormBmp) {
+        loadedFiles++;
+        workCtx.clearRect(0, 0, texSize, texSize);
+        workCtx.drawImage(fNormBmp, 0, 0, texSize, texSize);
+        uploadMipmapped(31);
+        fNormBmp.close();
+    } else {
+        uploadSolidFallback(31, [128, 128, 255, 255]);
     }
-    let aH = 0, pH = 255;
-    for (let b = 0; b < 256; b++) {
-        aH += hist[b];
-        if (aH >= pixelCount * 0.98) { pH = b; break; }
-    }
-    const sp = Math.max(12, pH - pL);
 
-    for (let i = 0; i < pixelCount; i++) {
-        const o = i * 4;
-        const nH = Math.max(0, Math.min(255, Math.round(((smH[i] - pL) / sp) * 255)));
-        let ao = fAo ? fAo[i] : Math.round(145 + nH * 0.43);
-        if (fB) ao = Math.round(ao * (0.82 + (fB[i] / 255) * 0.18));
-        dst[o]     = Math.max(0, Math.min(255, ao));
-        dst[o + 1] = fR ? fR[i] : 215;
-        dst[o + 2] = fM ? fM[i] : 0;
-        dst[o + 3] = nH;
-    }
-    workCtx.putImageData(pImg, 0, 0);
-    uploadMipmapped(32);
-    fAo = fR = fM = fH = fB = null;
-    window.__logLoad?.(`Farmland PBR maps loaded: ${(fNormR.url ? 1 : 0) + fOk}/6`, ((fNormR.url ? 1 : 0) + fOk) === 6 ? "ok" : "warn");
+    const [fAo, fR, fM, fH, fB] = farmPbrBmps.map(bitmapToGray);
+    const farmPbrOk = [fAo, fR, fM, fH, fB].filter(Boolean).length;
+    loadedFiles += farmPbrOk;
 
-    // 4. Fetch Steve PBR maps (1000217732_*) in parallel
+    if (farmPbrOk > 0 || baseBitmaps[2]) {
+        const rawH = new Float32Array(pixelCount);
+        for (let i = 0; i < pixelCount; i++) rawH[i] = fH ? fH[i] : fB ? fB[i] : farmLum[i];
+        const smH = smoothHeightField(rawH, texSize, texSize >= 1024 ? 4 : 2);
+        const hist = new Uint32Array(256);
+        for (let i = 0; i < pixelCount; i++) hist[Math.max(0, Math.min(255, Math.round(smH[i])))]++;
+
+        let aL = 0, pL = 0;
+        for (let b = 0; b < 256; b++) { aL += hist[b]; if (aL >= pixelCount * 0.02) { pL = b; break; } }
+        let aH = 0, pH = 255;
+        for (let b = 0; b < 256; b++) { aH += hist[b]; if (aH >= pixelCount * 0.98) { pH = b; break; } }
+        const sp = Math.max(12, pH - pL);
+
+        for (let i = 0; i < pixelCount; i++) {
+            const o = i * 4;
+            const nH = Math.max(0, Math.min(255, Math.round(((smH[i] - pL) / sp) * 255)));
+            let ao = fAo ? fAo[i] : Math.round(145 + nH * 0.43);
+            if (fB) ao = Math.round(ao * (0.82 + (fB[i] / 255) * 0.18));
+            dst[o]     = Math.max(0, Math.min(255, ao));
+            dst[o + 1] = fR ? fR[i] : 215;
+            dst[o + 2] = fM ? fM[i] : 0;
+            dst[o + 3] = nH;
+        }
+        workCtx.putImageData(pImg, 0, 0);
+        uploadMipmapped(32);
+    } else {
+        uploadSolidFallback(32, [200, 215, 0, 128]);
+    }
+    logLoad(`Farmland PBR maps loaded: ${(fNormBmp ? 1 : 0) + farmPbrOk}/6`, (fNormBmp || farmPbrOk > 0) ? "ok" : "warn");
+    await nextFrameYield();
+
+    // 4. Steve PBR atlas set (parallel)
     setStatus("Loading Steve 1000217732 PBR...");
     totalFiles += 7;
-    const [sBaseR, sNormR, sAoR, sRR, sMR, sHR, sBR] = await Promise.all([
-        fetchBitmap(stevePaths(["1000217732_basecolor.png"]), "1000217732_basecolor.png"),
-        fetchBitmap(stevePaths(["1000217732_normal.png"]), "1000217732_normal.png"),
-        fetchBitmap(stevePaths(["1000217732_ao.png"]), "1000217732_ao.png"),
-        fetchBitmap(stevePaths(["1000217732_roughness.png"]), "1000217732_roughness.png"),
-        fetchBitmap(stevePaths(["1000217732_metallic.png"]), "1000217732_metallic.png"),
-        fetchBitmap(stevePaths(["1000217732_height.png"]), "1000217732_height.png"),
-        fetchBitmap(stevePaths(["1000217732_bump.png"]), "1000217732_bump.png")
-    ]);
-
-    const sBase = sBaseR.bmp;
-    const sNorm = sNormR.bmp;
-    let sAo = bitmapToGray(sAoR.bmp);
-    let sR  = bitmapToGray(sRR.bmp);
-    let sM  = bitmapToGray(sMR.bmp);
-    let sH  = bitmapToGray(sHR.bmp);
-    let sB  = bitmapToGray(sBR.bmp);
-
+    const steveNames = [
+        "1000217732_basecolor.png", "1000217732_normal.png",
+        "1000217732_ao.png", "1000217732_roughness.png",
+        "1000217732_metallic.png", "1000217732_height.png", "1000217732_bump.png"
+    ];
+    const [sBase, sNorm, ...steveGrayBmps] = await Promise.all(steveNames.map((n) => fetchBitmap(stevePaths([n]), n)));
+    const [sAo, sR, sM, sH, sB] = steveGrayBmps.map(bitmapToGray);
     const sOk = [sBase, sNorm, sAo, sR, sM, sH, sB].filter(Boolean).length;
     loadedFiles += sOk;
-    window.__logLoad?.(`Steve PBR maps loaded: ${sOk}/7`, sOk === 7 ? "ok" : "warn");
 
-    for (let i = 0; i < pixelCount; i++) {
-        const o = i * 4;
-        dst[o]     = sAo ? sAo[i] : 255;
-        dst[o + 1] = sR ? sR[i] : 185;
-        dst[o + 2] = sM ? sM[i] : 0;
-        dst[o + 3] = sH && sB ? Math.round(sH[i] * 0.65 + sB[i] * 0.35) : sH ? sH[i] : sB ? sB[i] : 128;
+    const hasStevePbr = Boolean(sAo || sR || sM || sH || sB);
+    if (hasStevePbr) {
+        for (let i = 0; i < pixelCount; i++) {
+            const o = i * 4;
+            dst[o]     = sAo ? sAo[i] : 255;
+            dst[o + 1] = sR ? sR[i] : 185;
+            dst[o + 2] = sM ? sM[i] : 0;
+            dst[o + 3] = sH && sB ? Math.round(sH[i] * 0.65 + sB[i] * 0.35) : sH ? sH[i] : sB ? sB[i] : 128;
+        }
     }
 
     const steveSlots = [
@@ -377,27 +376,30 @@ export async function buildTextureArray(device, onStatus) {
         else slot.fb(workCtx, texSize);
         uploadMipmapped(slot.a);
 
-        workCtx.clearRect(0, 0, texSize, texSize);
-        if (sNorm) workCtx.drawImage(sNorm, 0, 0, texSize, texSize);
-        else {
-            workCtx.fillStyle = "rgb(128,128,255)";
-            workCtx.fillRect(0, 0, texSize, texSize);
+        if (sNorm) {
+            workCtx.clearRect(0, 0, texSize, texSize);
+            workCtx.drawImage(sNorm, 0, 0, texSize, texSize);
+            uploadMipmapped(slot.n);
+        } else {
+            uploadSolidFallback(slot.n, [128, 128, 255, 255]);
         }
-        uploadMipmapped(slot.n);
 
-        workCtx.putImageData(pImg, 0, 0);
-        uploadMipmapped(slot.p);
+        if (hasStevePbr) {
+            workCtx.putImageData(pImg, 0, 0);
+            uploadMipmapped(slot.p);
+        } else {
+            uploadSolidFallback(slot.p, [255, 185, 0, 128]);
+        }
     }
 
     if (sBase) sBase.close();
     if (sNorm) sNorm.close();
-    sAo = sR = sM = sH = sB = null;
+    logLoad(`Steve PBR loaded: ${sOk}/7`, sOk > 0 ? "ok" : "warn");
 
     workCanvas.width = 1;
     workCanvas.height = 1;
     mipCanvas.width = 1;
     mipCanvas.height = 1;
 
-    window.__logLoad?.(`All texture layers ready: ${loadedFiles}/${totalFiles}`, "ok");
     return { texArray, loadedFiles, totalFiles, texSize };
 }
