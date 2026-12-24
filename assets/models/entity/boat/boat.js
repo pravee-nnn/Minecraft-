@@ -1,4 +1,4 @@
-// assets/models/entity/boat/boat.js — Full PBR + POM + AO boat shader using 1000216806_* maps, wave-synced buoyancy, solid hull collision & inner-boat stow/grab animation
+// assets/models/entity/boat/boat.js — boat.png only, no foam, wet wood & inner bilge-water realism, wave buoyancy, solid collision & stow/grab animation
 
 export const BOAT_WGSL_CODE = /* wgsl */ `
 struct BoatHit {
@@ -32,15 +32,13 @@ struct BoatPassUniforms {
     model: mat4x4<f32>,
     camPos: vec4<f32>,
     sunDir: vec4<f32>,
-    weather: vec4<f32>,
-    waterInfo: vec4<f32>,
+    weather: vec4<f32>,   // x=rain, y=fill/puddle, z=flash, w=bolt
+    waterInfo: vec4<f32>, // x=waterY, y=wetness, z=stormDark, w=underCam
 };
 
 @group(0) @binding(0) var<uniform> bp: BoatPassUniforms;
 @group(0) @binding(1) var boatSampler: sampler;
-@group(0) @binding(2) var boatAlbedoTex: texture_2d<f32>;
-@group(0) @binding(3) var boatNormalTex: texture_2d<f32>;
-@group(0) @binding(4) var boatPbrTex: texture_2d<f32>;
+@group(0) @binding(2) var boatTex: texture_2d<f32>;
 
 struct VSIn {
     @location(0) pos: vec3<f32>,
@@ -51,43 +49,32 @@ struct VSIn {
 struct VSOut {
     @builtin(position) position: vec4<f32>,
     @location(0) worldPos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
+    @location(1) localPos: vec3<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) uv: vec2<f32>,
 };
-
-const POM_DEPTH: f32 = 0.022;
-const NORMAL_STRENGTH: f32 = 1.15;
-const AO_STRENGTH: f32 = 1.25;
 
 @vertex fn vsBoat(in: VSIn) -> VSOut {
     let worldPos = bp.model * vec4<f32>(in.pos, 1.0);
     var out: VSOut;
     out.position = bp.viewProj * worldPos;
     out.worldPos = worldPos.xyz;
+    out.localPos = in.pos;
     out.normal = normalize((bp.model * vec4<f32>(in.normal, 0.0)).xyz);
     out.uv = in.uv;
     return out;
 }
 
-fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
-    return pow(max(c, vec3<f32>(0.0001)), vec3<f32>(2.2));
-}
-
-fn evalSkyColor(dir: vec3<f32>, storm: f32, flash: f32) -> vec3<f32> {
+fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let elev = clamp(max(dir.y, 0.0), 0.0, 1.0);
-    let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), storm);
-    let zen = mix(vec3<f32>(0.18, 0.45, 0.84), vec3<f32>(0.21, 0.26, 0.34), storm);
+    let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), overcast);
+    let zen = mix(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.23, 0.28, 0.36), overcast);
     return mix(hor, zen, pow(elev, 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
 }
 
 @fragment fn fsBoat(in: VSOut) -> @location(0) vec4<f32> {
-    let dPosX = dpdx(in.worldPos);
-    let dPosY = dpdy(in.worldPos);
-    let dUvX = dpdx(in.uv);
-    let dUvY = dpdy(in.uv);
-
-    let baseTex = textureSampleGrad(boatAlbedoTex, boatSampler, in.uv, dUvX, dUvY);
-    if (baseTex.a < 0.05) {
+    let texel = textureSample(boatTex, boatSampler, in.uv);
+    if (texel.a < 0.05) {
         discard;
     }
 
@@ -95,158 +82,66 @@ fn evalSkyColor(dir: vec3<f32>, storm: f32, flash: f32) -> vec3<f32> {
     let dist = length(toCam);
     let V = toCam / max(dist, 0.0001);
 
-    var geoN = normalize(in.normal);
-    if (dot(geoN, V) < 0.0) {
-        geoN = -geoN;
+    var n = normalize(in.normal);
+    if (dot(n, V) < 0.0) {
+        n = -n;
     }
-
-    let det = dUvX.x * dUvY.y - dUvX.y * dUvY.x;
-    var T = vec3<f32>(1.0, 0.0, 0.0);
-    var B = vec3<f32>(0.0, 0.0, 1.0);
-    if (abs(det) > 1e-7) {
-        let invDet = 1.0 / det;
-        let rawT = (dPosX * dUvY.y - dPosY * dUvX.y) * invDet;
-        let rawB = (dPosY * dUvX.x - dPosX * dUvY.x) * invDet;
-        let orthoT = rawT - geoN * dot(geoN, rawT);
-        let lenT = length(orthoT);
-        if (lenT > 1e-5) {
-            T = orthoT / lenT;
-            let crossNT = cross(geoN, T);
-            let handed = select(-1.0, 1.0, dot(crossNT, rawB) >= 0.0);
-            B = crossNT * handed;
-        } else {
-            let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(geoN.y) > 0.92);
-            T = normalize(cross(upRef, geoN));
-            B = cross(geoN, T);
-        }
-    } else {
-        let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(geoN.y) > 0.92);
-        T = normalize(cross(upRef, geoN));
-        B = cross(geoN, T);
-    }
-
-    var uv = in.uv;
-    let pomFade = smoothstep(14.0, 2.2, dist);
-    let vTS = vec3<f32>(dot(V, T), dot(V, B), max(dot(V, geoN), 0.25));
-    var pomHeight = textureSampleGrad(boatPbrTex, boatSampler, uv, dUvX, dUvY).a;
-
-    if (pomFade > 0.02) {
-        let numLayers = mix(4.0, 10.0, clamp(1.0 - vTS.z, 0.0, 1.0));
-        let steps = i32(numLayers);
-        let layerStep = 1.0 / f32(steps);
-        let maxShift = -(vTS.xy / max(vTS.z, 0.35)) * (POM_DEPTH * pomFade);
-        let deltaUV = maxShift * layerStep;
-
-        var curUV = in.uv;
-        var curLayerDepth = 0.0;
-        var curMapDepth = 1.0 - pomHeight;
-        var prevUV = curUV;
-        var prevLayerDepth = 0.0;
-        var prevMapDepth = curMapDepth;
-
-        for (var i = 0; i < 10; i++) {
-            if (i >= steps || curLayerDepth >= curMapDepth) {
-                break;
-            }
-            prevUV = curUV;
-            prevLayerDepth = curLayerDepth;
-            prevMapDepth = curMapDepth;
-
-            curUV = curUV + deltaUV;
-            curLayerDepth = curLayerDepth + layerStep;
-            curMapDepth = 1.0 - textureSampleGrad(boatPbrTex, boatSampler, curUV, dUvX, dUvY).a;
-        }
-
-        let afterD = curMapDepth - curLayerDepth;
-        let beforeD = prevMapDepth - prevLayerDepth;
-        let denom = afterD - beforeD;
-        let weight = clamp(select(0.0, afterD / denom, abs(denom) > 1e-5), 0.0, 1.0);
-        let candUV = mix(curUV, prevUV, weight);
-
-        let candAlpha = textureSampleGrad(boatAlbedoTex, boatSampler, candUV, dUvX, dUvY).a;
-        if (candAlpha >= 0.05) {
-            uv = candUV;
-            pomHeight = textureSampleGrad(boatPbrTex, boatSampler, uv, dUvX, dUvY).a;
-        }
-    }
-
-    let texel = textureSampleGrad(boatAlbedoTex, boatSampler, uv, dUvX, dUvY);
-    let nSample = textureSampleGrad(boatNormalTex, boatSampler, uv, dUvX, dUvY).rgb;
-    let pbr = textureSampleGrad(boatPbrTex, boatSampler, uv, dUvX, dUvY);
-
-    let bakedAO = pbr.r;
-    var rough = clamp(pbr.g, 0.08, 0.96);
-    let met = clamp(pbr.b, 0.0, 1.0);
-    let heightVal = pbr.a;
-
-    let nFade = mix(0.45, 1.0, smoothstep(24.0, 2.0, dist)) * NORMAL_STRENGTH;
-    let tn = vec3<f32>((nSample.xy * 2.0 - 1.0) * nFade, max(nSample.z * 2.0 - 1.0, 0.05));
-    let n = normalize(T * tn.x + B * tn.y + geoN * tn.z);
-
-    let cavityAO = mix(0.68, 1.0, smoothstep(0.08, 0.72, heightVal));
-    let ao = clamp(pow(mix(0.28, 1.0, bakedAO) * cavityAO, AO_STRENGTH), 0.14, 1.0);
 
     let sunDir = normalize(bp.sunDir.xyz);
-    let overcast = max(bp.waterInfo.z, bp.weather.x * 0.85);
+    let ndotl = max(dot(n, sunDir), 0.0);
+    let rain = bp.weather.x;
+    let puddle = bp.weather.y;
     let flash = bp.weather.z;
     let wet = bp.waterInfo.y;
     let waterY = bp.waterInfo.x;
+    let overcast = max(bp.waterInfo.z, rain * 0.85);
 
-    let sunTS = vec3<f32>(dot(sunDir, T), dot(sunDir, B), dot(sunDir, geoN));
-    var pomShadow = 1.0;
-    if (pomFade > 0.05 && sunTS.z > 0.08 && overcast < 0.85) {
-        let sStep = (sunTS.xy / max(sunTS.z, 0.35)) * (POM_DEPTH * pomFade * 0.45);
-        let h1 = textureSampleGrad(boatPbrTex, boatSampler, uv + sStep * 0.45, dUvX, dUvY).a;
-        let h2 = textureSampleGrad(boatPbrTex, boatSampler, uv + sStep * 0.95, dUvX, dUvY).a;
-        let occ = max(max(0.0, h1 - heightVal - 0.05) * 1.6, max(0.0, h2 - heightVal - 0.11) * 1.3);
-        pomShadow = clamp(1.0 - occ * pomFade * (1.0 - overcast), 0.35, 1.0);
-    }
+    var alb = pow(max(texel.rgb, vec3<f32>(0.001)), vec3<f32>(2.2));
 
-    var alb = srgbToLinear(texel.rgb);
-    let waterlineWet = 1.0 - smoothstep(waterY - 0.04, waterY + 0.32, in.worldPos.y);
+    // Waterline soak + rain wetness on boat planks
+    let waterlineWet = 1.0 - smoothstep(waterY - 0.04, waterY + 0.34, in.worldPos.y);
     let rainWet = wet * mix(0.45, 0.92, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
     let wMix = clamp(max(waterlineWet, rainWet), 0.0, 1.0);
+
+    // Inner bilge water / rain-pooled water resting along the lower hull floor
+    let floorMask = (1.0 - smoothstep(0.02, 0.20, in.localPos.y)) * smoothstep(-0.08, 0.04, in.localPos.y);
+    let bilgePool = clamp(floorMask * (0.48 + rain * 0.42 + puddle * 0.32 + wet * 0.22), 0.0, 0.92);
+
+    var rough = mix(0.76, 0.14, wMix);
     if (wMix > 0.01) {
         alb = mix(alb, pow(max(alb, vec3<f32>(0.0005)), vec3<f32>(1.15)) * 0.54, wMix);
-        rough = mix(rough, 0.10, wMix * 0.84);
     }
 
-    let ndl = max(dot(n, sunDir), 0.0);
-    let ndv = max(dot(n, V), 0.001);
+    // Cavity AO inside the boat cabin
+    let cabinAO = mix(0.72, 1.0, smoothstep(-0.05, 0.48, in.localPos.y));
+
     let H = normalize(sunDir + V);
-    let ndh = max(dot(n, H), 0.0);
-    let hdv = max(dot(H, V), 0.0);
+    let ndv = max(dot(n, V), 0.001);
+    let specPow = mix(18.0, 160.0, 1.0 - rough);
+    let sunSpec = pow(max(dot(n, H), 0.0), specPow) * (1.0 - rough) * 0.85 * (1.0 - overcast * 0.82);
 
-    let F0 = mix(vec3<f32>(0.04), alb, met);
-    let F = F0 + (1.0 - F0) * pow(1.0 - hdv, 5.0);
-    let a = rough * rough;
-    let a2 = max(a * a, 0.0004);
-    let denomD = ndh * ndh * (a2 - 1.0) + 1.0;
-    let D = a2 / max(3.14159265 * denomD * denomD, 0.0001);
-    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
-    let G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+    let skyAmb = mix(vec3<f32>(0.22, 0.28, 0.36), vec3<f32>(0.54, 0.65, 0.80), n.y * 0.5 + 0.5)
+               * mix(0.64, 0.94, overcast);
 
-    let spec = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
-    let diff = (1.0 - F) * (1.0 - met) * alb;
-    let sunLight = vec3<f32>(1.88, 1.66, 1.38) * (1.0 - overcast * 0.82) * pomShadow;
+    var col = alb * (
+        vec3<f32>(1.82, 1.60, 1.32) * ndotl * (1.0 - overcast * 0.82) +
+        skyAmb * 0.72 * cabinAO +
+        vec3<f32>(0.78, 0.84, 1.15) * flash * 0.92 * cabinAO
+    ) + vec3<f32>(1.0, 0.96, 0.88) * sunSpec;
 
-    let skyAmb = mix(vec3<f32>(0.22, 0.28, 0.36), vec3<f32>(0.52, 0.62, 0.78), n.y * 0.5 + 0.5)
-               * mix(0.64, 0.92, overcast);
-    let specAO = clamp(mix(ao, 1.0, 0.25), 0.0, 1.0);
-
-    var col = (diff + spec * specAO) * sunLight * ndl + alb * skyAmb * ao;
-
+    // Sky/cloud reflection on wet boat planks + standing inner bilge water
     let R = reflect(-V, n);
-    let envCol = evalSkyColor(R, overcast, flash);
-    let fresnelEnv = F0 + (max(vec3<f32>(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
-    let envStr = mix(0.24, 0.88, max(met, wMix * 0.78)) * (1.0 - rough * 0.70);
-    col = col + envCol * fresnelEnv * envStr * specAO;
+    let skyRefl = evalBoatSkyRefl(R, overcast, flash);
+    let fresnel = 0.025 + 0.85 * pow(max(1.0 - ndv, 0.0), 4.5);
+    col = mix(col, skyRefl * 0.88, clamp(fresnel * wMix * 0.75, 0.0, 0.75));
 
-    if (flash > 0.002) {
-        let boltDir = normalize(vec3<f32>(0.35, 0.68, -0.64));
-        let bH = normalize(boltDir + V);
-        let bSpec = pow(max(dot(n, bH), 0.0), mix(12.0, 96.0, 1.0 - rough)) * (1.0 - rough) * 0.75;
-        col = col + (alb * max(dot(n, boltDir), 0.14) + vec3<f32>(bSpec)) * vec3<f32>(0.78, 0.84, 1.15) * flash * 1.15 * ao;
+    if (bilgePool > 0.02) {
+        let upR = reflect(-V, normalize(vec3<f32>(n.x * 0.12, 1.0, n.z * 0.12)));
+        let poolRefl = evalBoatSkyRefl(upR, overcast, flash);
+        let poolFres = clamp(0.18 + 0.72 * pow(max(1.0 - ndv, 0.0), 3.2), 0.18, 0.90);
+        let darkBed = alb * 0.38;
+        let poolCol = mix(darkBed, poolRefl, poolFres);
+        col = mix(col, poolCol, bilgePool * 0.82);
     }
 
     if (in.worldPos.y < waterY) {
@@ -256,7 +151,7 @@ fn evalSkyColor(dir: vec3<f32>, storm: f32, flash: f32) -> vec3<f32> {
     }
 
     if (bp.waterInfo.w < 0.5) {
-        let fogCol = evalSkyColor(vec3<f32>(-V.x, max(-V.y, 0.0), -V.z), overcast, flash);
+        let fogCol = evalBoatSkyRefl(vec3<f32>(-V.x, max(-V.y, 0.0), -V.z), overcast, flash);
         col = mix(col, fogCol, clamp(1.0 - exp(-dist * dist * mix(0.000036, 0.00010, overcast)), 0.0, 0.78));
     }
 
@@ -264,161 +159,6 @@ fn evalSkyColor(dir: vec3<f32>, storm: f32, flash: f32) -> vec3<f32> {
     return vec4<f32>(pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
 `;
-
-function withTimeout(promise, ms, fallbackValue) {
-    return Promise.race([
-        promise,
-        new Promise((resolve) => setTimeout(() => resolve(fallbackValue), ms))
-    ]);
-}
-
-function candidatePaths(names) {
-    const out = [];
-    for (const n of names) {
-        out.push(
-            `./assets/textures/entity/boat/${n}`,
-            `assets/textures/entity/boat/${n}`,
-            `./boat/${n}`,
-            `./programme/${n}`,
-            `./${n}`,
-            n
-        );
-    }
-    return out;
-}
-
-async function fetchBitmap(names) {
-    for (const p of candidatePaths(names)) {
-        try {
-            const r = await withTimeout(fetch(p), 4000, null);
-            if (!r || !r.ok) continue;
-            const bmp = await withTimeout(createImageBitmap(await r.blob()), 4000, null);
-            if (bmp) return bmp;
-        } catch {}
-    }
-    return null;
-}
-
-function createMipmappedTexture(device, label, texSize, mipLevels, sourceCanvas) {
-    const tex = device.createTexture({
-        label,
-        size: [texSize, texSize, 1],
-        mipLevelCount: mipLevels,
-        format: "rgba8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
-    });
-    const mipCanvas = document.createElement("canvas");
-    const mipCtx = mipCanvas.getContext("2d");
-    let cur = texSize;
-    for (let l = 0; l < mipLevels; l++) {
-        mipCanvas.width = cur;
-        mipCanvas.height = cur;
-        mipCtx.imageSmoothingEnabled = true;
-        mipCtx.imageSmoothingQuality = "high";
-        mipCtx.clearRect(0, 0, cur, cur);
-        mipCtx.drawImage(sourceCanvas, 0, 0, cur, cur);
-        device.queue.copyExternalImageToTexture(
-            { source: mipCanvas },
-            { texture: tex, mipLevel: l },
-            [cur, cur]
-        );
-        cur = Math.max(1, cur >> 1);
-    }
-    mipCanvas.width = 1;
-    mipCanvas.height = 1;
-    return tex;
-}
-
-async function loadBoatPbrTextures(device) {
-    const [baseBmp, normBmp, aoBmp, roughBmp, metBmp, heightBmp, bumpBmp] = await Promise.all([
-        fetchBitmap(["1000216806_basecolor.png", "boat.png"]),
-        fetchBitmap(["1000216806_normal.png"]),
-        fetchBitmap(["1000216806_ao.png"]),
-        fetchBitmap(["1000216806_roughness.png"]),
-        fetchBitmap(["1000216806_metallic.png"]),
-        fetchBitmap(["1000216806_height.png"]),
-        fetchBitmap(["1000216806_bump.png"])
-    ]);
-
-    let texSize = 1024;
-    if (baseBmp && Math.max(baseBmp.width, baseBmp.height) <= 512) texSize = 512;
-    const maxDim = device.limits?.maxTextureDimension2D || 2048;
-    texSize = Math.min(texSize, maxDim >= 1024 ? 1024 : 512);
-    const mipLevels = Math.floor(Math.log2(texSize)) + 1;
-
-    const workCanvas = document.createElement("canvas");
-    workCanvas.width = texSize;
-    workCanvas.height = texSize;
-    const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
-    const pixelCount = texSize * texSize;
-
-    workCtx.clearRect(0, 0, texSize, texSize);
-    if (baseBmp) {
-        workCtx.drawImage(baseBmp, 0, 0, texSize, texSize);
-        baseBmp.close();
-    } else {
-        workCtx.fillStyle = "#7a4e2a";
-        workCtx.fillRect(0, 0, texSize, texSize);
-    }
-    const albedoTex = createMipmappedTexture(device, "Boat Basecolor PBR", texSize, mipLevels, workCanvas);
-
-    workCtx.clearRect(0, 0, texSize, texSize);
-    if (normBmp) {
-        workCtx.drawImage(normBmp, 0, 0, texSize, texSize);
-        normBmp.close();
-    } else {
-        workCtx.fillStyle = "rgb(128,128,255)";
-        workCtx.fillRect(0, 0, texSize, texSize);
-    }
-    const normalTex = createMipmappedTexture(device, "Boat Normal PBR", texSize, mipLevels, workCanvas);
-
-    function extractGray(bmp) {
-        if (!bmp) return null;
-        try {
-            workCtx.clearRect(0, 0, texSize, texSize);
-            workCtx.drawImage(bmp, 0, 0, texSize, texSize);
-            const data = workCtx.getImageData(0, 0, texSize, texSize).data;
-            const out = new Uint8Array(pixelCount);
-            for (let i = 0; i < pixelCount; i++) out[i] = data[i * 4];
-            return out;
-        } catch {
-            return null;
-        } finally {
-            bmp.close();
-        }
-    }
-
-    const aoCh = extractGray(aoBmp);
-    const roughCh = extractGray(roughBmp);
-    const metCh = extractGray(metBmp);
-    const heightCh = extractGray(heightBmp);
-    const bumpCh = extractGray(bumpBmp);
-
-    const packedImg = workCtx.createImageData(texSize, texSize);
-    const dst = packedImg.data;
-    for (let i = 0; i < pixelCount; i++) {
-        const o = i * 4;
-        dst[o] = aoCh ? aoCh[i] : 255;
-        dst[o + 1] = roughCh ? roughCh[i] : 188;
-        dst[o + 2] = metCh ? metCh[i] : 0;
-        dst[o + 3] = (heightCh && bumpCh)
-            ? Math.round(heightCh[i] * 0.72 + bumpCh[i] * 0.28)
-            : heightCh ? heightCh[i]
-            : bumpCh ? bumpCh[i]
-            : 128;
-    }
-    workCtx.putImageData(packedImg, 0, 0);
-    const pbrTex = createMipmappedTexture(device, "Boat Packed AO/Rough/Met/POM", texSize, mipLevels, workCanvas);
-
-    workCanvas.width = 1;
-    workCanvas.height = 1;
-
-    return {
-        albedoView: albedoTex.createView(),
-        normalView: normalTex.createView(),
-        pbrView: pbrTex.createView()
-    };
-}
 
 function pushVertexMirroredX(dst, src, o) {
     dst.push(-src[o], src[o + 1], src[o + 2], -src[o + 3], src[o + 4], src[o + 5], src[o + 6], src[o + 7]);
@@ -658,7 +398,7 @@ export function createBoatSystem({
         paddle_right: { pivot: [0.5625, 0.6875, -0.1875], buffer: null, count: 0, stowRot: [0, -1.35, 0.45], stowOffset: [-0.24, -0.22, 0.0] },
     };
 
-    let bindGroupLayout = null, pipeline = null, sampler = null, boatViews = null;
+    let bindGroupLayout = null, pipeline = null, sampler = null, boatTexView = null;
     let fallbackDepthTex = null, fallbackDepthView = null, fallbackDepthW = 0, fallbackDepthH = 0;
 
     const uniformStride = 256;
@@ -673,17 +413,13 @@ export function createBoatSystem({
     let bindGroups = [null, null, null];
 
     function rebuildBindGroups() {
-        if (!device || !bindGroupLayout || !sampler || !boatViews || !partUniformBuffer) return;
-        const { albedoView, normalView, pbrView } = boatViews;
-        if (!albedoView || !normalView || !pbrView) return;
+        if (!device || !bindGroupLayout || !sampler || !boatTexView || !partUniformBuffer) return;
         bindGroups = [0, 1, 2].map((i) => device.createBindGroup({
             layout: bindGroupLayout,
             entries: [
                 { binding: 0, resource: { buffer: partUniformBuffer, offset: i * uniformStride, size: uniformStride } },
                 { binding: 1, resource: sampler },
-                { binding: 2, resource: albedoView },
-                { binding: 3, resource: normalView },
-                { binding: 4, resource: pbrView }
+                { binding: 2, resource: boatTexView }
             ]
         }));
     }
@@ -710,35 +446,25 @@ export function createBoatSystem({
         if (!device || !format || !partUniformBuffer) return;
         try {
             sampler = device.createSampler({
-                magFilter: "linear",
+                magFilter: "nearest",
                 minFilter: "linear",
                 mipmapFilter: "linear",
                 addressModeU: "repeat",
-                addressModeV: "repeat",
-                maxAnisotropy: 4
+                addressModeV: "repeat"
             });
 
             bindGroupLayout = device.createBindGroupLayout({
-                label: "Boat PBR BindGroupLayout",
+                label: "Boat BindGroupLayout",
                 entries: [
                     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
                     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
-                    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
-                    { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
-                    { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } }
+                    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } }
                 ]
             });
 
-            const mod = device.createShaderModule({ label: "Boat PBR+POM+AO Shader", code: BOAT_RASTER_WGSL });
-            const info = await mod.getCompilationInfo();
-            const errs = info.messages.filter((m) => m.type === "error");
-            if (errs.length) {
-                console.error("Boat WGSL error:", errs.map((m) => `Line ${m.lineNum}: ${m.message}`).join("\n"));
-                return;
-            }
-
+            const mod = device.createShaderModule({ label: "Boat Shader (boat.png)", code: BOAT_RASTER_WGSL });
             pipeline = await device.createRenderPipelineAsync({
-                label: "Boat PBR+POM+AO Pipeline",
+                label: "Boat Pipeline",
                 layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
                 vertex: {
                     module: mod,
@@ -761,18 +487,43 @@ export function createBoatSystem({
             return;
         }
 
-        const texPromise = loadBoatPbrTextures(device)
-            .then((views) => { boatViews = views; rebuildBindGroups(); })
-            .catch((err) => console.warn("Boat PBR textures failed:", err));
+        const texPromise = (async () => {
+            const candidates = [
+                "./assets/textures/entity/boat/boat.png",
+                "assets/textures/entity/boat/boat.png",
+                "./boat.png",
+                "boat.png"
+            ];
+            for (const p of candidates) {
+                try {
+                    const res = await fetch(p);
+                    if (!res.ok) continue;
+                    const bmp = await createImageBitmap(await res.blob());
+                    const tex = device.createTexture({
+                        label: "boat.png",
+                        size: [bmp.width, bmp.height, 1],
+                        format: "rgba8unorm",
+                        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+                    });
+                    device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex }, [bmp.width, bmp.height]);
+                    bmp.close();
+                    boatTexView = tex.createView();
+                    rebuildBindGroups();
+                    return;
+                } catch {}
+            }
+        })();
 
         const meshPromise = (async () => {
-            for (const url of [
+            const meshCandidates = [
                 "./assets/models/entity/boat/boat_mesh.json",
                 "assets/models/entity/boat/boat_mesh.json",
-                "./boat_mesh.json"
-            ]) {
+                "./boat_mesh.json",
+                "boat_mesh.json"
+            ];
+            for (const p of meshCandidates) {
                 try {
-                    const res = await fetch(url);
+                    const res = await fetch(p);
                     if (!res.ok) continue;
                     const data = await res.json();
                     if (!data?.groups) continue;
@@ -832,7 +583,9 @@ export function createBoatSystem({
 
                     meshReady = Boolean(groupsData.hull.buffer);
                     return;
-                } catch {}
+                } catch (err) {
+                    console.warn("boat_mesh.json failed to load from", p, err);
+                }
             }
         })();
 
@@ -892,11 +645,9 @@ export function createBoatSystem({
         }
 
         let nlx = lx, nlz = lz;
-        if (ox < oz) {
-            nlx = (lx >= 0 ? 1 : -1) * hw;
-        } else {
-            nlz = (lz >= 0 ? 1 : -1) * hl;
-        }
+        if (ox < oz) nlx = (lx >= 0 ? 1 : -1) * hw;
+        else nlz = (lz >= 0 ? 1 : -1) * hl;
+
         return {
             x: bx + nlx * c + nlz * s,
             y: py,
@@ -1007,10 +758,10 @@ export function createBoatSystem({
 
         const rightX = Math.cos(boatYaw), rightZ = -Math.sin(boatYaw);
         const sampleL = 0.78, sampleW = 0.54;
-        const hBow = sampleBoatWaveHeight(bx + fwdX * sampleL, bz + fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
+        const hBow   = sampleBoatWaveHeight(bx + fwdX * sampleL, bz + fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
         const hStern = sampleBoatWaveHeight(bx - fwdX * sampleL, bz - fwdZ * sampleL, tSec, wavesEnabled, rainAmount);
-        const hPort = sampleBoatWaveHeight(bx - rightX * sampleW, bz - rightZ * sampleW, tSec, wavesEnabled, rainAmount);
-        const hStbd = sampleBoatWaveHeight(bx + rightX * sampleW, bz + rightZ * sampleW, tSec, wavesEnabled, rainAmount);
+        const hPort  = sampleBoatWaveHeight(bx - rightX * sampleW, bz - rightZ * sampleW, tSec, wavesEnabled, rainAmount);
+        const hStbd  = sampleBoatWaveHeight(bx + rightX * sampleW, bz + rightZ * sampleW, tSec, wavesEnabled, rainAmount);
 
         const targetHeave = (hBow + hStern + hPort + hStbd) * 0.25;
         const speedLiftPitch = Math.max(-0.08, Math.min(0.11, speed * 0.015));
@@ -1019,12 +770,12 @@ export function createBoatSystem({
         const targetRoll = Math.max(-0.26, Math.min(0.26, Math.atan2(hPort - hStbd, sampleW * 2.0) * 1.55 + turnBank));
 
         const sDt = Math.min(dt, 0.04);
-        bobVel += ((targetHeave - bobY) * 28.0 - bobVel * 6.5) * sDt;
-        bobY += bobVel * sDt;
+        bobVel   += ((targetHeave - bobY) * 28.0 - bobVel * 6.5) * sDt;
+        bobY     += bobVel * sDt;
         pitchVel += ((targetPitch - pitch) * 24.0 - pitchVel * 6.0) * sDt;
-        pitch += pitchVel * sDt;
-        rollVel += ((targetRoll - roll) * 22.0 - rollVel * 5.8) * sDt;
-        roll += rollVel * sDt;
+        pitch    += pitchVel * sDt;
+        rollVel  += ((targetRoll - roll) * 22.0 - rollVel * 5.8) * sDt;
+        roll     += rollVel * sDt;
 
         const loadSink = inBoat ? -0.025 : 0.0;
         by = WATER_Y + BOAT_WATER_Y_OFFSET + loadSink + bobY;
