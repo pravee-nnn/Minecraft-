@@ -1,5 +1,5 @@
 // @ts-nocheck
-// main.js - WebGPU initialization, live diagnostic logging, modular shader assembly & rasterized Boat + Steve passes
+// main.js - Optimized WebGPU engine: DRS (Dynamic Resolution Scaling), Anisotropic sharp distance, rayNearSteve fix
 
 import {
     WX, WZ, WATER_Y, MAX_RIPPLES,
@@ -156,7 +156,7 @@ struct SteveHit {
 
 const WX: i32 = 128; const WY: i32 = 32; const WZ: i32 = 128;
 const WATER_Y: f32 = 7.940;
-const FARM_DISP: f32 = 0.185; const FARM_MIP: f32 = 3.95; const FARM_POW: f32 = 0.50;
+const FARM_DISP: f32 = 0.185; const FARM_MIP: f32 = 2.40; const FARM_POW: f32 = 0.50;
 const FARM_NORM: f32 = 1.15; const FARM_AO: f32 = 1.45; const FARM_UV_SCALE: f32 = 0.65;
 const SUN_DIR: vec3<f32> = vec3<f32>(-0.24, 0.54, -0.806);
 
@@ -214,14 +214,23 @@ fn rot2(p: vec2<f32>, a: f32) -> vec2<f32> {
 fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
+// Gentler mip curve + max mip 3.2 keeps far terrain sharp instead of blurry
 fn sampleTexRGBA(uv: vec2<f32>, layer: i32, dist: f32, uvScale: f32) -> vec4<f32> {
-    return textureSampleLevel(texArray, texSampler, uv, layer, clamp(log2(max(dist * 0.28 * uvScale, 1.0)), 0.0, 6.5));
+    let mip = clamp(log2(max(dist * 0.11 * uvScale, 1.0)), 0.0, 3.2);
+    return textureSampleLevel(texArray, texSampler, uv, layer, mip);
 }
 fn hitsBound(ro: vec3<f32>, rd: vec3<f32>, bMin: vec3<f32>, bMax: vec3<f32>) -> bool {
     let sRd = select(rd, vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6));
     let inv = 1.0 / sRd; let t0 = (bMin - ro) * inv; let t1 = (bMax - ro) * inv;
     let lo = min(t0, t1); let hi = max(t0, t1);
     return min(min(hi.x, hi.y), hi.z) >= max(max(max(lo.x, lo.y), lo.z), 0.0);
+}
+fn rayNearSteve(ro: vec3<f32>, rd: vec3<f32>) -> bool {
+    let sp = u.playerPos.xyz + vec3<f32>(0.0, 1.0, 0.0);
+    let oc = ro - sp;
+    let b = dot(oc, rd);
+    let c = dot(oc, oc) - 2.25;
+    return c < 0.0 || (b < 0.0 && (b * b - c) > 0.0);
 }
 fn intersectBox(ro: vec3<f32>, rd: vec3<f32>, bMin: vec3<f32>, bMax: vec3<f32>) -> vec4<f32> {
     let sRd = select(rd, vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6));
@@ -272,7 +281,8 @@ ${boatWgsl}
     let up = cross(right, fwd);
     let rd = normalize(fwd * 1.15 + right * uv.x + up * uv.y);
 
-    let solidHit = traceVoxelsPrimary(ro, rd, select(68, select(84, 100, qL > 1.5), qL > 0.5));
+    // Optimized voxel march step budgets
+    let solidHit = traceVoxelsPrimary(ro, rd, select(52, select(68, 86, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
     if (u.camPos.w < 0.5 && u.boatState.w < 0.5 && rayNearSteve(ro, rd)) {
@@ -288,7 +298,7 @@ ${boatWgsl}
     var hitW = false; var wD = 1e6; var wP = vec3<f32>(0.0);
     if (!under && rd.y < -0.0001) {
         let tW = (WATER_Y - ro.y) / rd.y;
-        if (tW > 0.0 && tW < 110.0 && tW < bestD) {
+        if (tW > 0.0 && tW < 105.0 && tW < bestD) {
             let candP = ro + rd * tW;
             if (!isInsideBoatHull(candP.xz)) {
                 hitW = true; wD = tW; wP = candP;
@@ -296,7 +306,7 @@ ${boatWgsl}
         }
     } else if (under && rd.y > 0.0001) {
         let tW = (WATER_Y - ro.y) / rd.y;
-        if (tW > 0.0 && tW < 95.0 && tW < bestD) {
+        if (tW > 0.0 && tW < 90.0 && tW < bestD) {
             hitW = true; wD = tW; wP = ro + rd * tW;
         }
     }
@@ -369,7 +379,6 @@ async function start() {
     const stormAudio = new StormWaterAudioEngine();
 
     logLoad("Loading boat.js...", "title");
-    logLoad("Importing assets/models/entity/boat/boat.js...");
     const boatMod = await withTimeout(
         import("./assets/models/entity/boat/boat.js").catch((e) => {
             logLoad("boat.js import error: " + e.message, "warn");
@@ -389,7 +398,7 @@ async function start() {
                 logLoad(msg, "title");
                 logLoad(msg);
             }),
-            45000,
+            60000,
             null
         );
     } catch (e) {
@@ -406,16 +415,9 @@ async function start() {
         5000,
         null
     );
-    logLoad(
-        "Audio buffers: " + stormAudio.rainBufs.length + " rain, " +
-        stormAudio.thunderBufs.length + " thunder, " +
-        stormAudio.wanderBufs.length + " wander, " +
-        stormAudio.throughBufs.length + " through",
-        "ok"
-    );
 
     const { texArray, loadedFiles, totalFiles, texSize } = texInfo;
-    const texMipBias = texSize >= 1024 ? 1 : 0;
+    const texMipBias = texSize >= 1024 ? 0.5 : 0;
     texStatus.textContent = "PBR:" + loadedFiles + "/" + totalFiles + " | Boat:-- | Steve:--";
     texStatus.style.color = loadedFiles > 0 ? "#8aff81" : "#ffaa66";
     audioStatus.textContent =
@@ -428,12 +430,14 @@ async function start() {
             ? "#8aff81"
             : "#ffaa66";
 
+    // Anisotropic filtering keeps distant terrain & blocks crisp
     const sampler = device.createSampler({
         magFilter: "linear",
         minFilter: "linear",
         mipmapFilter: "linear",
         addressModeU: "repeat",
-        addressModeV: "repeat"
+        addressModeV: "repeat",
+        maxAnisotropy: 8
     });
 
     logLoad("Generating voxel world...", "title");
@@ -550,6 +554,9 @@ async function start() {
     let currentTime = 0;
     const uniforms = new Float32Array(144);
 
+    // Dynamic Resolution Scaling (DRS) state
+    let drsScale = 1.0;
+
     const getCurrentCam = () => {
         const { camYaw, camPitch } = controls.getCameraAngles();
         return steveSys.computeCameraState({
@@ -584,15 +591,16 @@ async function start() {
             );
         },
         onCameraDrag: () => steveSys.resetHeadFacingUser(),
-        onQualityChange: () => resize()
+        onQualityChange: () => { drsScale = 1.0; resize(); }
     });
 
     function resize() {
         const preset = controls.getQualityPreset();
-        const dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
+        const baseDpr = Math.min(window.devicePixelRatio || 1, preset.dpr, 1.35);
+        const effDpr = baseDpr * drsScale;
         const lim = device.limits.maxTextureDimension2D;
-        const w = Math.min(lim, Math.max(1, Math.floor((canvas.clientWidth || innerWidth) * dpr)));
-        const h = Math.min(lim, Math.max(1, Math.floor((canvas.clientHeight || innerHeight) * dpr)));
+        const w = Math.min(lim, Math.max(1, Math.floor((canvas.clientWidth || innerWidth) * effDpr)));
+        const h = Math.min(lim, Math.max(1, Math.floor((canvas.clientHeight || innerHeight) * effDpr)));
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -757,9 +765,19 @@ async function start() {
 
         frames++;
         const el = now - fpsStart;
-        if (el >= 550) {
+        if (el >= 650) {
             const fps = Math.round((frames * 1000) / el);
-            fpsElement.textContent = "FPS: " + fps + " (" + preset.name + ")";
+
+            // Dynamic Resolution Scaling: hold smooth 45-60 FPS automatically
+            let nextDrs = drsScale;
+            if (fps < 42 && drsScale > 0.65) nextDrs = Math.max(0.65, drsScale - 0.08);
+            else if (fps > 56 && drsScale < 1.0) nextDrs = Math.min(1.0, drsScale + 0.05);
+            if (Math.abs(nextDrs - drsScale) >= 0.04) {
+                drsScale = nextDrs;
+                resize();
+            }
+
+            fpsElement.textContent = "FPS: " + fps + " (" + preset.name + " " + Math.round(drsScale * 100) + "%)";
             const bTag = (boatInfo.meshReady ? "M" : "-") + (boatInfo.texReady ? "T" : "-");
             const sTag = (st.meshReady ? "M" : "-") + (st.pbrMapsLoaded ? "T" : "-");
             texStatus.textContent = "PBR:" + loadedFiles + "/" + totalFiles + " | Boat:" + bTag + " | Steve:" + sTag;
