@@ -664,7 +664,38 @@ export function createSteveSystem({
                     if (!res || !res.ok) continue;
                     await uploadSteveTextureFromBlob(await res.blob(), "steve.png");
                     externalTexLoaded = true;
-                    window.__logLoad?.(`Loaded steve.png for mesh: ${p}`, "ok"); return; } catch {} } window.__logLoad?.("steve.png not found in assets/textures/entity/steve/", "warn"); })();  // Load steve_mesh.json (Blockbench GLB or JSON) let embeddedBlob = null; const meshPromise = (async () => { const meshCandidates = [ "./assets/models/entity/steve/steve_mesh.json", "assets/models/entity/steve/steve_mesh.json", "./steve_mesh.json" ]; for (const p of meshCandidates) { try { const res = await withTimeout(fetch(p), 3500, null); if (!res \vert{}\vert{} !res.ok) continue; const parsed = parseSteveMeshBuffer(await res.arrayBuffer()); if (!parsed) continue;  Object.assign(pivots, parsed.pivots); embeddedBlob = parsed.embeddedPngBlob;  let totalVerts = 0; for (const key of PART_KEYS) { const verts = parsed.groupVerts[key]; if (!verts \vert{}\vert{} verts.length < 24) continue; const arr = new Float32Array(verts); const buf = device.createBuffer({ label: `steve_${key}_vb`,
+                    window.__logLoad?.(`Loaded steve.png for mesh: ${p}`, "ok");
+                    return;
+                } catch {}
+            }
+            window.__logLoad?.("steve.png not found in assets/textures/entity/steve/", "warn");
+        })();
+
+        // Load steve_mesh.json (Blockbench GLB or JSON)
+        let embeddedBlob = null;
+        const meshPromise = (async () => {
+            const meshCandidates = [
+                "./assets/models/entity/steve/steve_mesh.json",
+                "assets/models/entity/steve/steve_mesh.json",
+                "./steve_mesh.json"
+            ];
+            for (const p of meshCandidates) {
+                try {
+                    const res = await withTimeout(fetch(p), 3500, null);
+                    if (!res || !res.ok) continue;
+                    const parsed = parseSteveMeshBuffer(await res.arrayBuffer());
+                    if (!parsed) continue;
+
+                    Object.assign(pivots, parsed.pivots);
+                    embeddedBlob = parsed.embeddedPngBlob;
+
+                    let totalVerts = 0;
+                    for (const key of PART_KEYS) {
+                        const verts = parsed.groupVerts[key];
+                        if (!verts || verts.length < 24) continue;
+                        const arr = new Float32Array(verts);
+                        const buf = device.createBuffer({
+                            label: `steve_${key}_vb`,
                             size: arr.byteLength,
                             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
                         });
@@ -682,7 +713,7 @@ export function createSteveSystem({
                         return;
                     }
                 } catch (err) {
-                    window.__logLoad?.(`steve_mesh.json parse error (${p}):${err.message}`, "warn");
+                    window.__logLoad?.(`steve_mesh.json parse error (${p}): ${err.message}`, "warn");
                 }
             }
             window.__logLoad?.("steve_mesh.json not found — using WGSL fallback", "warn");
