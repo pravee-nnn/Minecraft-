@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — webgpu_mesh_v1 (steve_mesh.json) loader + steveDefs fallback, WebGPU rasterizer, physics & zero-lag water SFX
+// assets/models/entity/steve/steve.js — 2048x2048 steve.png + webgpu_mesh_v1 (steve_mesh.json) rasterizer, physics & zero-lag water SFX
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -275,15 +275,17 @@ fn skinHeight(uv: vec2<f32>, bounds: vec4<f32>) -> f32 {
 }
 
 fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: f32, outDepth: ptr<function, f32>) -> vec2<f32> {
-    let layers = 12.0;
+    let span = max(bounds.zw - bounds.xy, vec2<f32>(0.001));
+    let layers = 8.0;
     let layerDepth = 1.0 / layers;
     var curDepth = 0.0;
-    let p = (viewTS.xy / max(viewTS.z, 0.35)) * depthScale;
+    // Scale POM step relative to the UV island span so 2048x2048 tiles never drift out of bounds
+    let p = (viewTS.xy / max(viewTS.z, 0.45)) * depthScale * min(span, vec2<f32>(0.125));
     let dUV = p / layers;
 
     var curUV = uv;
     var curH = 1.0 - skinHeight(curUV, bounds);
-    for (var i = 0; i < 12; i++) {
+    for (var i = 0; i < 8; i++) {
         if (curDepth >= curH) { break; }
         curUV = clamp(curUV - dUV, bounds.xy, bounds.zw);
         curH = 1.0 - skinHeight(curUV, bounds);
@@ -321,12 +323,12 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
     var pomDepth = 0.0;
     if (mode == 3 && pomStr > 0.0001) {
         let viewTS = vec3<f32>(dot(V, t), dot(V, bV), dot(V, n0));
-        uv = pomIslandUV(uv, viewTS, in.uvBounds, 0.014 * pomStr, &pomDepth);
+        uv = pomIslandUV(uv, viewTS, in.uvBounds, 0.12 * pomStr, &pomDepth);
     }
 
     let texel = textureSample(steveTex, steveSampler, uv);
     if (texel.a < 0.05) { discard; }
-    if (keyBlack && max(texel.r, max(texel.g, texel.b)) < 0.02) { discard; }
+    if (keyBlack && max(texel.r, max(texel.g, texel.b)) < 0.015) { discard; }
 
     var alb = pow(max(texel.rgb, vec3<f32>(0.001)), vec3<f32>(2.2));
     var n = n0;
@@ -339,7 +341,7 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
         let hR = skinHeight(uv + vec2<f32>(tx, 0.0), in.uvBounds);
         let hU = skinHeight(uv - vec2<f32>(0.0, ty), in.uvBounds);
         let hD = skinHeight(uv + vec2<f32>(0.0, ty), in.uvBounds);
-        n = normalize(n0 + t * ((hL - hR) * 1.8 * pomStr) + bUp * ((hD - hU) * 1.8 * pomStr));
+        n = normalize(n0 + t * ((hL - hR) * 1.4 * pomStr) + bUp * ((hD - hU) * 1.4 * pomStr));
     }
 
     let sunDir = normalize(sp.sunDir.xyz);
@@ -364,7 +366,7 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
 
     let skyAmb = mix(vec3<f32>(0.24, 0.30, 0.38), vec3<f32>(0.54, 0.66, 0.82), n.y * 0.5 + 0.5)
                * mix(0.64, 0.94, overcast) * ambBoost;
-    let aoFac = mix(1.0, 1.0 - pomDepth * 0.45, select(0.0, 1.0, mode == 3));
+    let aoFac = mix(1.0, 1.0 - pomDepth * 0.35, select(0.0, 1.0, mode == 3));
 
     var col = alb * (
         vec3<f32>(1.78, 1.58, 1.32) * ndotl * (1.0 - overcast * 0.82) +
@@ -393,7 +395,6 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
 }
 `;
 
-// Matches the HTML preview's boxTrisPBR + steveDefs
 function boxTrisExport(minPt, maxPt, uvOrigin, sizePx, atlas = 64) {
     const [x0, y0, z0] = minPt, [x1, y1, z1] = maxPt;
     const [u0, v0] = uvOrigin, [w, h, d] = sizePx;
@@ -442,8 +443,8 @@ const FALLBACK_STEVE_GROUPS = {
 };
 
 function groupMeta(key) {
-    if (key === "head" || key === "hat_layer")       return { part: "head", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
-    if (key === "body" || key === "body_layer")      return { part: "body", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
+    if (key === "head" || key === "hat_layer")            return { part: "head", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
+    if (key === "body" || key === "body_layer")           return { part: "body", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
     if (key === "right_arm" || key === "right_arm_layer") return { part: "rArm", layer: key.endsWith("_layer"), pivot: [0.3125, 1.375, 0] };
     if (key === "left_arm" || key === "left_arm_layer")   return { part: "lArm", layer: key.endsWith("_layer"), pivot: [-0.3125, 1.375, 0] };
     if (key === "right_leg" || key === "right_leg_layer") return { part: "rLeg", layer: key.endsWith("_layer"), pivot: [0.11875, 0.75, 0] };
@@ -451,7 +452,6 @@ function groupMeta(key) {
     return null;
 }
 
-// Expands stride-8 [px,py,pz, nx,ny,nz, u,v] triangles into stride-15 with per-face tangent & UV-island bounds
 function expandWithTangentsAndBounds(verts, stride = 8) {
     const out = [];
     for (let i = 0; i + stride * 3 - 1 < verts.length; i += stride * 3) {
@@ -547,7 +547,7 @@ export function createSteveSystem({
         : STEVE_RENDER_MODES.NORMAL;
     let ambientBoost = 1.0;
     let pomStrength = 1.0;
-    let keyBlack = true;
+    let keyBlack = false;
 
     function setRenderMode(mode, opts = {}) {
         if (typeof mode === "string") {
@@ -563,17 +563,29 @@ export function createSteveSystem({
 
     const steveScale = 0.94;
     let meshReady = false;
+    let steveTexLoaded = false;
     let bindGroupLayout = null, pipeline = null, sampler = null, steveTexView = null;
     let fallbackDepthTex = null, fallbackDepthView = null, fallbackDepthW = 0, fallbackDepthH = 0;
 
     const groupEntries = [];
     const uniformStride = 256;
     let partUniformBuffer = null;
-    let partUniformData = new Float32Array(64);
+    const partUniformData = new Float32Array(64);
     let bindGroups = [];
 
+    function createFallbackSkinView() {
+        const tex = device.createTexture({
+            label: "steve_fallback_1x1",
+            size: [1, 1, 1],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        });
+        device.queue.writeTexture({ texture: tex }, new Uint8Array([199, 143, 107, 255]), { bytesPerRow: 4 }, [1, 1]);
+        return tex.createView();
+    }
+
     function rebuildBindGroups() {
-        if (!device || !bindGroupLayout || !sampler || !steveTexView || !partUniformBuffer) return;
+        if (!device || !bindGroupLayout || !sampler || !steveTexView || !partUniformBuffer || groupEntries.length === 0) return;
         bindGroups = groupEntries.map((_, i) => device.createBindGroup({
             layout: bindGroupLayout,
             entries: [
@@ -612,9 +624,35 @@ export function createSteveSystem({
                 size: uniformStride * groupEntries.length,
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
             });
+            if (!steveTexView) steveTexView = createFallbackSkinView();
             rebuildBindGroups();
             meshReady = true;
         }
+    }
+
+    async function uploadSteveTexture(bmp, label) {
+        const maxDim = Math.min(device.limits.maxTextureDimension2D || 2048, 2048);
+        const w = Math.min(bmp.width, maxDim);
+        const h = Math.min(bmp.height, maxDim);
+        const cv = document.createElement("canvas");
+        cv.width = w;
+        cv.height = h;
+        const ctx = cv.getContext("2d");
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(bmp, 0, 0, w, h);
+
+        const tex = device.createTexture({
+            label,
+            size: [w, h, 1],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+        });
+        device.queue.copyExternalImageToTexture({ source: cv }, { texture: tex }, [w, h]);
+        cv.width = 1; cv.height = 1;
+        steveTexView = tex.createView();
+        steveTexLoaded = true;
+        rebuildBindGroups();
     }
 
     (async () => {
@@ -664,34 +702,6 @@ export function createSteveSystem({
             return;
         }
 
-        const texPromise = (async () => {
-            const candidates = [
-                "./assets/textures/entity/steve/steve.png",
-                "assets/textures/entity/steve/steve.png",
-                "./steve.png"
-            ];
-            for (const p of candidates) {
-                try {
-                    const res = await withTimeout(fetch(p), 3000, null);
-                    if (!res || !res.ok) continue;
-                    const bmp = await createImageBitmap(await res.blob());
-                    const tex = device.createTexture({
-                        label: "steve.png",
-                        size: [bmp.width, bmp.height, 1],
-                        format: "rgba8unorm",
-                        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
-                    });
-                    device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex }, [bmp.width, bmp.height]);
-                    bmp.close();
-                    steveTexView = tex.createView();
-                    rebuildBindGroups();
-                    window.__logLoad?.(`Loaded steve.png for mesh: ${p}`, "ok");
-                    return;
-                } catch {}
-            }
-            window.__logLoad?.("steve.png not found in assets/textures/entity/steve/", "warn");
-        })();
-
         const meshPromise = (async () => {
             const candidates = [
                 "./assets/models/entity/steve/steve_mesh.json",
@@ -700,7 +710,7 @@ export function createSteveSystem({
             ];
             for (const p of candidates) {
                 try {
-                    const res = await withTimeout(fetch(p), 3500, null);
+                    const res = await withTimeout(fetch(p, { cache: "no-store" }), 4000, null);
                     if (!res || !res.ok) continue;
                     const data = await res.json();
                     if (data?.groups && (data.format === "webgpu_mesh_v1" || data.groups.head || data.groups.body)) {
@@ -716,7 +726,29 @@ export function createSteveSystem({
             window.__logLoad?.("Using built-in steveDefs mesh fallback", "warn");
         })();
 
-        await Promise.all([texPromise, meshPromise]);
+        const texPromise = (async () => {
+            const candidates = [
+                "./assets/textures/entity/steve/steve.png",
+                "./assets/textures/entity/steve/Steve.png",
+                "assets/textures/entity/steve/steve.png",
+                "./steve.png"
+            ];
+            for (const p of candidates) {
+                try {
+                    const res = await withTimeout(fetch(p, { cache: "no-store" }), 4500, null);
+                    if (!res || !res.ok) continue;
+                    const bmp = await createImageBitmap(await res.blob());
+                    await uploadSteveTexture(bmp, "steve.png");
+                    bmp.close();
+                    window.__logLoad?.(`Loaded steve.png (${bmp.width}x${bmp.height}) from ${p}`, "ok");
+                    return;
+                } catch {}
+            }
+            window.__logLoad?.("steve.png failed to load — using fallback skin", "warn");
+        })();
+
+        await Promise.all([meshPromise, texPromise]);
+        rebuildBindGroups();
     })();
 
     function ensureFallbackDepthTexture(w, h) {
@@ -988,7 +1020,8 @@ export function createSteveSystem({
             px, py, pz, playerYaw, walkPhase, walkSpeed, headPitch,
             headRelYaw: Math.max(-0.88, Math.min(0.88, wrapAngle(headYaw - playerYaw))),
             meshReady,
-            hideWgslSteve: meshReady && Boolean(steveTexView),
+            steveTexLoaded,
+            hideWgslSteve: meshReady && steveTexLoaded,
             renderMode, ambientBoost, pomStrength, keyBlack
         };
     }
