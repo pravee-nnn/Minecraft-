@@ -1,5 +1,5 @@
 // @ts-nocheck
-// textures.js — Abort-safe PBR block texture loader + steve.png skin slicer (no Steve PBR)
+// textures.js — Abort-safe PBR block texture loader (1000200237_Png_* & 1000201365_*) + steve.png skin slicer
 
 function smoothHeightField(src, size, rad) {
     const tmp = new Float32Array(size * size);
@@ -163,7 +163,6 @@ export async function buildTextureArray(device, onStatus) {
         }
     }
 
-    // Detect whether block textures live in ./assets/textures/block/ or root ./
     setStatus("Probing block texture folder...");
     let blockDir = "./assets/textures/block/";
     let probeRes = await fetchOneImage("./assets/textures/block/seasoiltop.png", 4500);
@@ -260,18 +259,26 @@ export async function buildTextureArray(device, onStatus) {
     await loadLayer(4, ["Podzoltop.png", "podzoltop.png"], [112, 82, 46, 255], "Podzoltop.png");
     await loadLayer(5, ["Podzolside.png", "podzolside.png"], [104, 76, 50, 255], "Podzolside.png");
 
-    // 6, 7, 10: Grass top basecolor + shared normal (fetched once, uploaded to 7 & 10)
-    await loadLayer(6, ["1000200237_basecolor.png"], [74, 134, 46, 255], "grass basecolor");
+    // 6, 7, 10: Grass top albedo + normal (1000200237_Png_*)
+    await loadLayer(
+        6,
+        ["1000200237_Png_albedo.png", "1000200237_basecolor.png"],
+        [74, 134, 46, 255],
+        "grass albedo"
+    );
 
     totalFiles++;
     setStatus("Loading grass normal...");
-    const gNormRes = await fetchImageCandidates(bUrls(["1000200237_normal.png"]), 4500);
+    const gNormRes = await fetchImageCandidates(
+        bUrls(["1000200237_Png_normal.png", "1000200237_normal.png"]),
+        4500
+    );
     workCtx.clearRect(0, 0, texSize, texSize);
     if (gNormRes.ok && gNormRes.img) {
         loadedFiles++;
         workCtx.drawImage(gNormRes.img, 0, 0, texSize, texSize);
         closeSource(gNormRes.img);
-        logLoad("Loaded 1000200237_normal.png", "ok");
+        logLoad(`Loaded ${gNormRes.url.split("/").pop()}`, "ok");
     } else {
         workCtx.fillStyle = "rgb(128,128,255)";
         workCtx.fillRect(0, 0, texSize, texSize);
@@ -281,27 +288,44 @@ export async function buildTextureArray(device, onStatus) {
     uploadMipmapped(10, true);
     await yieldFrame();
 
-    // 8, 11: Grass packed PBR (AO, Roughness, Metallic, Height+Bump)
+    // 8, 11: Grass packed PBR (ORM + individual maps)
     setStatus("Loading grass PBR maps...");
+    totalFiles++;
+    const gOrmRes = await fetchImageCandidates(bUrls(["1000200237_Png_ORM.png"]), 4500);
+    let ormRgba = null;
+    if (gOrmRes.ok && gOrmRes.img) {
+        loadedFiles++;
+        workCtx.clearRect(0, 0, texSize, texSize);
+        workCtx.drawImage(gOrmRes.img, 0, 0, texSize, texSize);
+        ormRgba = workCtx.getImageData(0, 0, texSize, texSize).data;
+        closeSource(gOrmRes.img);
+        logLoad("Loaded 1000200237_Png_ORM.png", "ok");
+    } else {
+        logLoad(`Skip 1000200237_Png_ORM.png (${gOrmRes.reason})`, "warn");
+    }
+
     let gAo = await fetchGray(["1000200237_ao.png"]);
-    let gR  = await fetchGray(["1000200237_roughness.png"]);
-    let gM  = await fetchGray(["1000200237_metallic.png"]);
-    let gH  = await fetchGray(["1000200237_height.png"]);
+    let gR  = await fetchGray(["1000200237_Png_roughness.png", "1000200237_roughness.png"]);
+    let gM  = await fetchGray(["1000200237_Png_metallic.png", "1000200237_metallic.png"]);
+    let gH  = await fetchGray(["1000200237_Png_height.png", "1000200237_height.png"]);
     let gB  = await fetchGray(["1000200237_bump.png"]);
 
     const pImg = workCtx.createImageData(texSize, texSize);
     const dst = pImg.data;
     for (let i = 0; i < pixelCount; i++) {
         const o = i * 4;
-        dst[o]     = gAo ? gAo[i] : 255;
-        dst[o + 1] = gR ? gR[i] : 205;
-        dst[o + 2] = gM ? gM[i] : 0;
+        const ormAo = ormRgba ? ormRgba[o] : 255;
+        const ormR  = ormRgba ? ormRgba[o + 1] : 205;
+        const ormM  = ormRgba ? ormRgba[o + 2] : 0;
+        dst[o]     = gAo ? gAo[i] : ormAo;
+        dst[o + 1] = gR ? gR[i] : ormR;
+        dst[o + 2] = gM ? gM[i] : ormM;
         dst[o + 3] = gH && gB ? Math.round(gH[i] * 0.65 + gB[i] * 0.35) : gH ? gH[i] : gB ? gB[i] : 128;
     }
     workCtx.putImageData(pImg, 0, 0);
     uploadMipmapped(8, true);
     uploadMipmapped(11, true);
-    gAo = gR = gM = gH = gB = null;
+    gAo = gR = gM = gH = gB = ormRgba = null;
     await yieldFrame();
 
     // 9, 12: Grass side & bottom
@@ -366,19 +390,18 @@ export async function buildTextureArray(device, onStatus) {
         logLoad(`Fallback steve.png (${steveRes.reason})`, "warn");
     }
 
-    // Standard Minecraft 64x64 / 64x32 UV crops (scaled automatically for HD skins)
     const sw = sImg ? sImg.width : 64;
     const sh = sImg ? sImg.height : 64;
     const ux = sw / 64;
     const uy = sh / (sh * 2 === sw ? 32 : 64);
 
     const steveSlots = [
-        { a: 13, n: 14, p: 15, rect: [8, 8, 8, 8],   fb: drawFallbackSteveFace },     // Head front
-        { a: 16, n: 17, p: 18, rect: [0, 8, 8, 8],   fb: drawFallbackSteveSide },     // Head side
-        { a: 19, n: 20, p: 21, rect: [8, 0, 8, 8],   fb: drawFallbackSteveTop },      // Head top
-        { a: 22, n: 23, p: 24, rect: [20, 20, 8, 12], fb: drawFallbackSteveBody },    // Body front
-        { a: 25, n: 26, p: 27, rect: [32, 20, 8, 12], fb: drawFallbackSteveBodyBack },// Body back
-        { a: 28, n: 29, p: 30, rect: [16, 20, 4, 12], fb: drawFallbackSteveBodyBack } // Body side
+        { a: 13, n: 14, p: 15, rect: [8, 8, 8, 8],    fb: drawFallbackSteveFace },
+        { a: 16, n: 17, p: 18, rect: [0, 8, 8, 8],    fb: drawFallbackSteveSide },
+        { a: 19, n: 20, p: 21, rect: [8, 0, 8, 8],    fb: drawFallbackSteveTop },
+        { a: 22, n: 23, p: 24, rect: [20, 20, 8, 12], fb: drawFallbackSteveBody },
+        { a: 25, n: 26, p: 27, rect: [32, 20, 8, 12], fb: drawFallbackSteveBodyBack },
+        { a: 28, n: 29, p: 30, rect: [16, 20, 4, 12], fb: drawFallbackSteveBodyBack }
     ];
 
     for (const slot of steveSlots) {
@@ -394,7 +417,6 @@ export async function buildTextureArray(device, onStatus) {
     }
     closeSource(sImg);
 
-    // Fill Steve normal & PBR slots with clean neutral values (no Steve PBR maps)
     workCtx.fillStyle = "rgb(128,128,255)";
     workCtx.fillRect(0, 0, texSize, texSize);
     for (const slot of steveSlots) uploadMipmapped(slot.n, true);
