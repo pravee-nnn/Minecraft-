@@ -5,6 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Voxel World - Steve, Boat &amp; Real Storm Water</title>
 <link rel="stylesheet" href="./style.css">
+<style>
+  #loadingMeta {
+    margin-top: 6px;
+    font-size: 11px;
+    color: #9ec5ea;
+    letter-spacing: 0.04em;
+  }
+  #loadingActions {
+    margin-top: 10px;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  #loadingActions button {
+    padding: 6px 12px;
+    font-size: 11px;
+  }
+</style>
 </head>
 <body>
 <canvas id="canvas"></canvas>
@@ -51,36 +70,111 @@
 
 <div id="loading">
     <div id="loadingTitle">Loading PBR Maps, boat_mesh.json &amp; Audio...</div>
+    <div id="loadingMeta">Entries: 0 | Errors: 0 | Warnings: 0</div>
     <div id="loadingLog"></div>
+    <div id="loadingActions">
+        <button id="copyLogBtn" type="button">Copy Log</button>
+        <button id="reloadFreshBtn" type="button">Hard Reload</button>
+        <button id="dismissLoadBtn" type="button">Hide Overlay</button>
+    </div>
 </div>
 
 <script>
-const loadingEl = document.getElementById("loading");
-const loadingTitle = document.getElementById("loadingTitle");
-const loadingLog = document.getElementById("loadingLog");
+(() => {
+    const loadingEl = document.getElementById("loading");
+    const loadingTitle = document.getElementById("loadingTitle");
+    const loadingMeta = document.getElementById("loadingMeta");
+    const loadingLog = document.getElementById("loadingLog");
+    const copyBtn = document.getElementById("copyLogBtn");
+    const reloadBtn = document.getElementById("reloadFreshBtn");
+    const dismissBtn = document.getElementById("dismissLoadBtn");
 
-window.__logLoad = (msg, type = "info") => {
-    if (!loadingLog) return;
-    if (type === "title") {
-        if (loadingTitle) loadingTitle.textContent = msg;
-        return;
-    }
-    const prefix = type === "ok" ? "[OK] " : type === "err" ? "[ERR] " : type === "warn" ? "[WARN] " : "[...] ";
-    loadingLog.textContent += prefix + msg + "\n";
-    loadingLog.scrollTop = loadingLog.scrollHeight;
-};
+    let entryCount = 0;
+    let errCount = 0;
+    let warnCount = 0;
+    let bootCompleted = false;
 
-window.addEventListener("error", (e) => {
-    loadingEl.style.display = "flex";
-    const file = (e.filename || "unknown").split("/").pop();
-    window.__logLoad(`Script error in ${file} (line ${e.lineno}:${e.colno}): ${e.message}`, "err");
-});
-window.addEventListener("unhandledrejection", (e) => {
-    const r = e.reason;
-    loadingEl.style.display = "flex";
-    window.__logLoad("Promise error: " + (r && r.message ? r.message : String(r || "unknown")), "err");
-});
+    const updateMeta = () => {
+        if (loadingMeta) {
+            loadingMeta.textContent = `Entries: ${entryCount} | Errors: ${errCount} | Warnings: ${warnCount}`;
+        }
+    };
+
+    const stamp = () => {
+        const d = new Date();
+        return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
+    };
+
+    window.__logLoad = (msg, type = "info") => {
+        if (!loadingLog) return;
+        if (type === "title") {
+            if (loadingTitle) loadingTitle.textContent = String(msg ?? "");
+            return;
+        }
+        const norm = type === "ok" ? "OK" : type === "err" ? "ERR" : type === "warn" ? "WARN" : "INFO";
+        entryCount += 1;
+        if (norm === "ERR") errCount += 1;
+        if (norm === "WARN") warnCount += 1;
+        loadingLog.textContent += `[${stamp()}] [${norm}] ${String(msg ?? "")}\n`;
+        loadingLog.scrollTop = loadingLog.scrollHeight;
+        updateMeta();
+        if (norm === "ERR" && loadingEl) loadingEl.style.display = "flex";
+    };
+
+    window.__markBootComplete = () => {
+        bootCompleted = true;
+    };
+
+    copyBtn?.addEventListener("click", async () => {
+        const text = `${loadingTitle?.textContent || ""}\n${loadingMeta?.textContent || ""}\n\n${loadingLog?.textContent || ""}`;
+        try {
+            await navigator.clipboard?.writeText(text);
+            copyBtn.textContent = "Copied";
+            setTimeout(() => { copyBtn.textContent = "Copy Log"; }, 1200);
+        } catch {
+            window.__logLoad("Clipboard unavailable; select text in log box.", "warn");
+        }
+    });
+
+    reloadBtn?.addEventListener("click", () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set("v", String(Date.now()));
+        window.location.replace(url.toString());
+    });
+
+    dismissBtn?.addEventListener("click", () => {
+        if (loadingEl) loadingEl.style.display = "none";
+    });
+
+    window.addEventListener("error", (e) => {
+        if (loadingEl) loadingEl.style.display = "flex";
+        const file = (e.filename || "unknown").split("/").pop();
+        window.__logLoad(`Script error in ${file} (${e.lineno || 0}:${e.colno || 0}): ${e.message || "Unknown"}`, "err");
+    });
+
+    window.addEventListener("unhandledrejection", (e) => {
+        if (loadingEl) loadingEl.style.display = "flex";
+        const r = e.reason;
+        const detail = r && (r.stack || r.message) ? (r.stack || r.message) : String(r || "unknown");
+        window.__logLoad("Unhandled promise rejection: " + detail, "err");
+    });
+
+    // Watchdog: if main.js never finishes or silently stalls, expose it in the log
+    setTimeout(() => {
+        if (!bootCompleted && loadingEl && getComputedStyle(loadingEl).display !== "none") {
+            window.__logLoad("Startup taking longer than 18s — check Network tab or GitHub Pages cache.", "warn");
+        }
+    }, 18000);
+
+    // Cache-busted module import so GitHub Pages/mobile caches don't serve stale main.js
+    const cacheBust = encodeURIComponent(window.location.search.includes("v=") ? "" : String(Date.now()));
+    const mainUrl = cacheBust ? `./main.js?v=${cacheBust}` : "./main.js";
+    window.__logLoad(`Booting module ${mainUrl}`);
+    import(mainUrl).catch((err) => {
+        if (loadingEl) loadingEl.style.display = "flex";
+        window.__logLoad("Failed to load main.js: " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err)), "err");
+    });
+})();
 </script>
-<script type="module" src="./main.js"></script>
 </body>
 </html>
