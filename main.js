@@ -1,5 +1,5 @@
 // @ts-nocheck
-// main.js - Optimized WebGPU engine: DRS (Dynamic Resolution Scaling), Anisotropic sharp distance, rayNearSteve fix
+// main.js - Full WebGPU engine: DRS optimization, sharp anisotropic distance, mirrored boat, steve.png mesh & storm passes
 
 import {
     WX, WZ, WATER_Y, MAX_RIPPLES,
@@ -50,7 +50,7 @@ fn shadeBoat(bh: BoatHit, rd: vec3<f32>, applyAirFog: bool) -> vec3<f32> {
 `;
 
 function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.5, startYaw = 1.55, isSolidAt, spawnRipple, stormAudio }) {
-    let bx = startX, by = WATER_Y - 0.02, bz = startZ, boatYaw = startYaw, speed = 0, turnVel = 0, inBoat = false;
+    let bx = startX, by = WATER_Y - 0.015, bz = startZ, boatYaw = startYaw, speed = 0, turnVel = 0, inBoat = false;
     function seat() {
         return {
             seatX: bx + Math.sin(boatYaw) * 0.12,
@@ -75,7 +75,7 @@ function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.
             const nx = bx + fx * speed * dt, nz = bz + fz * speed * dt;
             if (!isSolidAt(nx, WATER_Y - 0.15, bz)) bx = Math.max(6, Math.min(WX - 6, nx));
             if (!isSolidAt(bx, WATER_Y - 0.15, nz)) bz = Math.max(6, Math.min(WZ - 6, nz));
-            by = WATER_Y - 0.02 + Math.sin(tSec * 1.6) * 0.03;
+            by = WATER_Y - 0.015 + Math.sin(tSec * 1.6) * 0.03;
             const s = seat();
             return {
                 bx, by, bz, boatYaw, pitch: 0, roll: 0,
@@ -214,7 +214,6 @@ fn rot2(p: vec2<f32>, a: f32) -> vec2<f32> {
 fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
-// Gentler mip curve + max mip 3.2 keeps far terrain sharp instead of blurry
 fn sampleTexRGBA(uv: vec2<f32>, layer: i32, dist: f32, uvScale: f32) -> vec4<f32> {
     let mip = clamp(log2(max(dist * 0.11 * uvScale, 1.0)), 0.0, 3.2);
     return textureSampleLevel(texArray, texSampler, uv, layer, mip);
@@ -281,7 +280,6 @@ ${boatWgsl}
     let up = cross(right, fwd);
     let rd = normalize(fwd * 1.15 + right * uv.x + up * uv.y);
 
-    // Optimized voxel march step budgets
     let solidHit = traceVoxelsPrimary(ro, rd, select(52, select(68, 86, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
@@ -430,7 +428,6 @@ async function start() {
             ? "#8aff81"
             : "#ffaa66";
 
-    // Anisotropic filtering keeps distant terrain & blocks crisp
     const sampler = device.createSampler({
         magFilter: "linear",
         minFilter: "linear",
@@ -553,8 +550,6 @@ async function start() {
 
     let currentTime = 0;
     const uniforms = new Float32Array(144);
-
-    // Dynamic Resolution Scaling (DRS) state
     let drsScale = 1.0;
 
     const getCurrentCam = () => {
@@ -768,7 +763,6 @@ async function start() {
         if (el >= 650) {
             const fps = Math.round((frames * 1000) / el);
 
-            // Dynamic Resolution Scaling: hold smooth 45-60 FPS automatically
             let nextDrs = drsScale;
             if (fps < 42 && drsScale > 0.65) nextDrs = Math.max(0.65, drsScale - 0.08);
             else if (fps > 56 && drsScale < 1.0) nextDrs = Math.min(1.0, drsScale + 0.05);
