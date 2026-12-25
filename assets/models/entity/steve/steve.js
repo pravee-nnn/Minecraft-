@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — Steve physics, camera rig & raytracer using steve.png only (no PBR)
+// assets/models/entity/steve/steve.js — Steve physics, camera rig, steve.png raytracer & zero-lag situational water SFX
 
 import { wrapAngle } from "../../../../world.js";
 
@@ -282,8 +282,12 @@ export function createSteveSystem({
 
             if (touchingWater && !wasTouchingWater) {
                 spawnRipple(px, pz, 1.45);
-                stormAudio.playSwimThrough(headUnderwater, 1.15);
-                lastWakeTime = lastStrokeSfxTime = currentTime;
+                if (vy < -1.8 || wDep > 0.55) {
+                    stormAudio?.playSwimThrough?.(headUnderwater, 1.15);
+                } else {
+                    stormAudio?.playWadingStep?.(headUnderwater, 1.0);
+                }
+                lastWakeTime = lastStepSfxTime = lastStrokeSfxTime = currentTime;
             }
             wasTouchingWater = touchingWater;
 
@@ -300,8 +304,12 @@ export function createSteveSystem({
 
             if (dpS) {
                 if (wantJump) {
-                    if (wDep < 1.38 && hitW) { vy = 7.6; stormAudio.playSwimThrough(false, 0.95); }
-                    else { vy += 12.2 * dt; }
+                    if (wDep < 1.38 && hitW) {
+                        vy = 7.6;
+                        stormAudio?.playSwimThrough?.(false, 0.95);
+                    } else {
+                        vy += 12.2 * dt;
+                    }
                 } else if (wantDive) {
                     vy -= 11.2 * dt;
                 } else {
@@ -312,7 +320,10 @@ export function createSteveSystem({
             } else {
                 if (wantJump && onGround) {
                     vy = 8.1; onGround = false;
-                    if (shW) { spawnRipple(px, pz, 1.25); stormAudio.playWadingStep(false); }
+                    if (shW) {
+                        spawnRipple(px, pz, 1.25);
+                        stormAudio?.playSwimThrough?.(false, 0.85);
+                    }
                 }
                 vy -= 20 * dt;
             }
@@ -367,7 +378,7 @@ export function createSteveSystem({
             if (viewMode === 2) { playerYaw = camYaw; headYaw = camYaw; headFacingUser = false; }
 
             const totM = Math.hypot(hSpd, vy * 0.7);
-            if (touchingWater && totM > 0.25) {
+            if (touchingWater && totM > 0.18) {
                 const wInt = headUnderwater ? 0.34 : 0.24;
                 if (currentTime - lastWakeTime >= wInt) {
                     if (headUnderwater) {
@@ -385,12 +396,26 @@ export function createSteveSystem({
                 }
 
                 if (headUnderwater) {
-                    if (currentTime - lastStrokeSfxTime >= 0.48) { stormAudio.playUnderwaterWander(); lastStrokeSfxTime = currentTime; }
+                    if (totM > 3.2 && currentTime - lastStrokeSfxTime >= 0.46) {
+                        stormAudio?.playSwimThrough?.(true, 0.9);
+                        lastStrokeSfxTime = currentTime;
+                    } else if (currentTime - lastStrokeSfxTime >= 0.42) {
+                        stormAudio?.playUnderwaterWander?.(Math.min(1.1, 0.55 + totM * 0.16));
+                        lastStrokeSfxTime = currentTime;
+                    }
                 } else if (shW && onGround) {
-                    if (currentTime - lastStepSfxTime >= 0.38) { stormAudio.playWadingStep(false); lastStepSfxTime = currentTime; }
-                } else if (dpS && currentTime - lastStrokeSfxTime >= 0.52) {
-                    stormAudio.playSwimThrough(false, 0.85); lastStrokeSfxTime = currentTime;
+                    if (currentTime - lastStepSfxTime >= 0.32) {
+                        stormAudio?.playWadingStep?.(false, Math.min(1.15, 0.65 + hSpd * 0.12));
+                        lastStepSfxTime = currentTime;
+                    }
+                } else if (dpS && currentTime - lastStrokeSfxTime >= 0.46) {
+                    stormAudio?.playSwimThrough?.(false, 0.92);
+                    lastStrokeSfxTime = currentTime;
                 }
+            } else {
+                // Zero-lag reset so the next step/stroke in water triggers immediately
+                lastStepSfxTime = 0;
+                lastStrokeSfxTime = 0;
             }
         }
 
