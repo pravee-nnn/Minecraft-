@@ -1,5 +1,5 @@
 // @ts-nocheck
-// water.js — Sun-only caustics, no foam, water-only drip ripples, cloud/sky reflections on farmland water, gradual drying & Steve refraction/reflection
+// water.js — Sun-only caustics, no foam, water-only drip ripples, cloud/sky reflections & aligned Steve refraction/reflection
 
 export const WATER_WGSL_CODE = /* wgsl */ `
 fn baseWaveH(p: vec2<f32>) -> f32 {
@@ -12,7 +12,6 @@ fn baseWaveH(p: vec2<f32>) -> f32 {
     return (noise2(p1) - 0.5) * 0.055 + (noise2(p2) - 0.5) * 0.022;
 }
 
-// Raindrop ripple gradients & crowns strictly for water surfaces (never dry soil)
 fn sampleFurrowRainField(p: vec2<f32>, dist: f32) -> vec3<f32> {
     let rA = u.weather.x;
     let nM = (1.0 - smoothstep(1.0, 16.0, dist)) * rA;
@@ -218,9 +217,8 @@ fn traceWaterReflection(rOrig: vec3<f32>, rDir: vec3<f32>, maxSteps: i32, camDis
         if (rSteve.hit && rSteve.dist < rBestD) {
             var sRef = rSteve;
             sRef.dist = camDist + rSteve.dist;
+            sRef.uv = clamp(sRef.uv, vec2<f32>(0.002), vec2<f32>(0.998));
             rCol = shadeSteve(sRef, rDir);
-            let fogF = clamp(1.0 - exp(-sRef.dist * sRef.dist * mix(0.000036, 0.00010, u.boltData.z)), 0.0, 0.78);
-            rCol = mix(rCol, evalFogColor(rDir), fogF);
         }
     }
 
@@ -411,6 +409,7 @@ fn renderWaterAbove(wPosIn: vec3<f32>, rd: vec3<f32>, wDist: f32) -> vec3<f32> {
             let sTravel = subSteve.dist;
             var sShaded = subSteve;
             sShaded.dist = wDist + sTravel;
+            sShaded.uv = clamp(sShaded.uv, vec2<f32>(0.002), vec2<f32>(0.998));
             let steveCol = shadeSteve(sShaded, rRef);
             uCol = applyBeerLambert(steveCol, sTravel);
             bedTravel = sTravel;
@@ -482,6 +481,7 @@ fn renderWaterUnderside(ro: vec3<f32>, rd: vec3<f32>, wPos: vec3<f32>, wDist: f3
                 if (airSteve.hit && airSteve.dist < bestAirD) {
                     var sCopy = airSteve;
                     sCopy.dist = wDist + airSteve.dist;
+                    sCopy.uv = clamp(sCopy.uv, vec2<f32>(0.002), vec2<f32>(0.998));
                     sCol = shadeSteve(sCopy, sD);
                 }
             }
@@ -508,6 +508,7 @@ fn renderWaterUnderside(ro: vec3<f32>, rd: vec3<f32>, wPos: vec3<f32>, wDist: f3
         if (tirSteve.hit && tirSteve.dist < bestSubD) {
             var sCopy = tirSteve;
             sCopy.dist = wDist + tirSteve.dist;
+            sCopy.uv = clamp(sCopy.uv, vec2<f32>(0.002), vec2<f32>(0.998));
             tCol = applyBeerLambert(shadeSteve(sCopy, tD), wDist + tirSteve.dist * 0.72);
         }
     }
@@ -555,16 +556,11 @@ export function createWaterSystem({ MAX_RIPPLES = 24, WATER_Y = 7.940 }) {
     let rippleCursor = 0;
     let latestTime = 0;
 
-    function setTime(t) {
-        latestTime = t;
-    }
+    function setTime(t) { latestTime = t; }
 
     function spawnRipple(x, z, s, time = latestTime) {
         const slot = ripples[rippleCursor];
-        slot.x = x;
-        slot.z = z;
-        slot.t = time;
-        slot.s = s;
+        slot.x = x; slot.z = z; slot.t = time; slot.s = s;
         rippleCursor = (rippleCursor + 1) % MAX_RIPPLES;
     }
 
@@ -581,10 +577,7 @@ export function createWaterSystem({ MAX_RIPPLES = 24, WATER_Y = 7.940 }) {
                 const dz = r.z - cam.z;
                 if (dx * dx + dz * dz < 840 && (dx * cFX + dz * cFZ) > -5.5) {
                     const o = baseOffset + activeCount * 4;
-                    uniforms[o] = r.x;
-                    uniforms[o + 1] = r.z;
-                    uniforms[o + 2] = r.t;
-                    uniforms[o + 3] = r.s;
+                    uniforms[o] = r.x; uniforms[o + 1] = r.z; uniforms[o + 2] = r.t; uniforms[o + 3] = r.s;
                     activeCount++;
                 }
             }
@@ -613,13 +606,8 @@ export function createWaterSystem({ MAX_RIPPLES = 24, WATER_Y = 7.940 }) {
             cam.z + (fZ * 1.15 + rZ * uX + uZ3 * uY) * t,
             under ? -1.15 : 1.25
         );
-        stormAudio?.playHandSplash(under);
+        stormAudio?.playHandSplash?.(under);
     }
 
-    return {
-        setTime,
-        spawnRipple,
-        packActiveRipples,
-        triggerTapWater
-    };
+    return { setTime, spawnRipple, packActiveRipples, triggerTapWater };
 }
