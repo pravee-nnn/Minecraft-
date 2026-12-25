@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — 2048x2048 steve.png + webgpu_mesh_v1 rasterizer, physics & zero-lag water SFX
+// assets/models/entity/steve/steve.js — Strict steve_mesh.json loader + 2048x2048 steve.png rasterizer, physics & zero-lag water SFX
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -395,53 +395,6 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
 }
 `;
 
-function boxTrisExport(minPt, maxPt, uvOrigin, sizePx, atlas = 64) {
-    const [x0, y0, z0] = minPt, [x1, y1, z1] = maxPt;
-    const [u0, v0] = uvOrigin, [w, h, d] = sizePx;
-    const eps = 0.015625;
-    const rect = (px0, py0, px1, py1) => [
-        (px0 + eps) / atlas, (py0 + eps) / atlas,
-        (px1 - eps) / atlas, (py1 - eps) / atlas
-    ];
-    const uvTop    = rect(u0 + d,         v0,     u0 + d + w,         v0 + d);
-    const uvBottom = rect(u0 + d + w,     v0,     u0 + d + 2 * w,     v0 + d);
-    const uvRight  = rect(u0,             v0 + d, u0 + d,             v0 + d + h);
-    const uvFront  = rect(u0 + d,         v0 + d, u0 + d + w,         v0 + d + h);
-    const uvLeft   = rect(u0 + d + w,     v0 + d, u0 + 2 * d + w,     v0 + d + h);
-    const uvBack   = rect(u0 + 2 * d + w, v0 + d, u0 + 2 * d + 2 * w, v0 + d + h);
-
-    const faces = [
-        { p: [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]], n: [0,0,1],  uv: uvFront  },
-        { p: [[x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0]], n: [0,0,-1], uv: uvBack   },
-        { p: [[x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0]], n: [-1,0,0], uv: uvRight  },
-        { p: [[x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1]], n: [1,0,0],  uv: uvLeft   },
-        { p: [[x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[x0,y1,z0]], n: [0,1,0],  uv: uvTop    },
-        { p: [[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1]], n: [0,-1,0], uv: uvBottom }
-    ];
-    const verts = [];
-    for (const f of faces) {
-        const [ua, va, ub, vb] = f.uv;
-        const tris = [[f.p[0], ua, vb], [f.p[1], ub, vb], [f.p[2], ub, va], [f.p[0], ua, vb], [f.p[2], ub, va], [f.p[3], ua, va]];
-        for (const [p, u, v] of tris) verts.push(p[0], p[1], p[2], f.n[0], f.n[1], f.n[2], u, v);
-    }
-    return verts;
-}
-
-const FALLBACK_STEVE_GROUPS = {
-    head:            { part: "head", layer: false, pivot: [0, 1.5, 0],        vertices: boxTrisExport([-0.25, 1.5, -0.25], [0.25, 2.0, 0.25], [0, 0], [8, 8, 8]) },
-    hat_layer:       { part: "head", layer: true,  pivot: [0, 1.5, 0],        vertices: boxTrisExport([-0.28125, 1.46875, -0.28125], [0.28125, 2.03125, 0.28125], [32, 0], [8, 8, 8]) },
-    body:            { part: "body", layer: false, pivot: [0, 1.5, 0],        vertices: boxTrisExport([-0.25, 0.75, -0.125], [0.25, 1.5, 0.125], [16, 16], [8, 12, 4]) },
-    body_layer:      { part: "body", layer: true,  pivot: [0, 1.5, 0],        vertices: boxTrisExport([-0.265625, 0.734375, -0.140625], [0.265625, 1.515625, 0.140625], [16, 32], [8, 12, 4]) },
-    right_arm:       { part: "rArm", layer: false, pivot: [0.3125, 1.375, 0], vertices: boxTrisExport([0.25, 0.75, -0.125], [0.5, 1.5, 0.125], [40, 16], [4, 12, 4]) },
-    right_arm_layer: { part: "rArm", layer: true,  pivot: [0.3125, 1.375, 0], vertices: boxTrisExport([0.234375, 0.734375, -0.140625], [0.515625, 1.515625, 0.140625], [40, 32], [4, 12, 4]) },
-    left_arm:        { part: "lArm", layer: false, pivot: [-0.3125, 1.375, 0],vertices: boxTrisExport([-0.5, 0.75, -0.125], [-0.25, 1.5, 0.125], [32, 48], [4, 12, 4]) },
-    left_arm_layer:  { part: "lArm", layer: true,  pivot: [-0.3125, 1.375, 0],vertices: boxTrisExport([-0.515625, 0.734375, -0.140625], [-0.234375, 1.515625, 0.140625], [48, 48], [4, 12, 4]) },
-    right_leg:       { part: "rLeg", layer: false, pivot: [0.11875, 0.75, 0], vertices: boxTrisExport([-0.00625, 0.0, -0.125], [0.24375, 0.75, 0.125], [0, 16], [4, 12, 4]) },
-    right_leg_layer: { part: "rLeg", layer: true,  pivot: [0.11875, 0.75, 0], vertices: boxTrisExport([-0.021875, -0.015625, -0.140625], [0.259375, 0.765625, 0.140625], [0, 32], [4, 12, 4]) },
-    left_leg:        { part: "lLeg", layer: false, pivot: [-0.11875, 0.75, 0],vertices: boxTrisExport([-0.24375, 0.0, -0.125], [0.00625, 0.75, 0.125], [16, 48], [4, 12, 4]) },
-    left_leg_layer:  { part: "lLeg", layer: true,  pivot: [-0.11875, 0.75, 0],vertices: boxTrisExport([-0.259375, -0.015625, -0.140625], [0.021875, 0.765625, 0.140625], [0, 48], [4, 12, 4]) }
-};
-
 function groupMeta(key) {
     if (key === "head" || key === "hat_layer")            return { part: "head", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
     if (key === "body" || key === "body_layer")           return { part: "body", layer: key.endsWith("_layer"), pivot: [0, 1.5, 0] };
@@ -720,10 +673,12 @@ export function createSteveSystem({
                             return;
                         }
                     }
-                } catch {}
+                } catch (err) {
+                    window.__logLoad?.(`steve_mesh.json error (${p}): ${err?.message || err}`, "warn");
+                }
             }
-            installGroups(FALLBACK_STEVE_GROUPS, 8);
-            window.__logLoad?.("Using built-in steveDefs mesh fallback", "warn");
+            meshReady = false;
+            window.__logLoad?.("steve_mesh.json not loaded (no fallback mesh generated)", "err");
         })();
 
         const texPromise = (async () => {
@@ -740,7 +695,7 @@ export function createSteveSystem({
                     const bmp = await createImageBitmap(await res.blob());
                     await uploadSteveTexture(bmp, "steve.png");
                     bmp.close();
-                    window.__logLoad?.(`Loaded steve.png (${bmp.width}x${bmp.height}) from${p}`, "ok");
+                    window.__logLoad?.(`Loaded steve.png (${bmp.width}x${bmp.height}) from ${p}`, "ok");
                     return;
                 } catch {}
             }
