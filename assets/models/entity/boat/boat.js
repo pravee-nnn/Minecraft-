@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/boat/boat.js - Exact boat_mesh.json rasterizer + boat.png (import.meta.url resolved) + wave buoyancy & collision
+// assets/models/entity/boat/boat.js - Mirrored symmetric hull/paddles, raindrop impacts, wave buoyancy & collision
 
 import { withTimeout } from "../../../../world.js";
 
@@ -37,10 +37,10 @@ const BOAT_RASTER_WGSL = /* wgsl */ `
 struct BoatPassUniforms {
     viewProj: mat4x4<f32>,
     model: mat4x4<f32>,
-    camPos: vec4<f32>,
+    camPos: vec4<f32>,    // xyz = camPos, w = time
     sunDir: vec4<f32>,
-    weather: vec4<f32>,
-    waterInfo: vec4<f32>,
+    weather: vec4<f32>,   // x = rain, y = fill/puddle, z = flash, w = bolt
+    waterInfo: vec4<f32>, // x = waterY, y = wetness, z = stormDark, w = underCam
 };
 
 @group(0) @binding(0) var<uniform> bp: BoatPassUniforms;
@@ -76,7 +76,7 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let elev = clamp(max(dir.y, 0.0), 0.0, 1.0);
     let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), overcast);
     let zen = mix(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.23, 0.28, 0.36), overcast);
-    return mix(hor, zen, pow(max(elev, 0.0001), 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
+    return mix(hor, zen, pow(max(elev, 0.0001), 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.55;
 }
 
 @fragment fn fsBoat(in: VSOut) -> @location(0) vec4<f32> {
@@ -126,7 +126,7 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     var col = alb * (
         vec3<f32>(1.82, 1.60, 1.32) * ndotl * (1.0 - overcast * 0.82) +
         skyAmb * 0.72 * cabinAO +
-        vec3<f32>(0.78, 0.84, 1.15) * flash * 0.92 * cabinAO
+        vec3<f32>(0.78, 0.84, 1.15) * flash * 0.85 * cabinAO
     ) + vec3<f32>(1.0, 0.96, 0.88) * sunSpec;
 
     let R = reflect(-V, n);
@@ -140,6 +140,27 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
         let poolFres = clamp(0.18 + 0.72 * pow(max(1.0 - ndv, 0.0), 3.2), 0.18, 0.90);
         let poolCol = mix(alb * 0.38, poolRefl, poolFres);
         col = mix(col, poolCol, bilgePool * 0.82);
+    }
+
+    // Animated raindrop impacts on wet boat wood & inner bilge water
+    if (rain > 0.05 && n.y > 0.35) {
+        let tRain = bp.camPos.w;
+        let g1 = in.localPos.xz * 14.0;
+        let cell1 = floor(g1);
+        let f1 = fract(g1) - 0.5;
+        let h1 = fract(sin(dot(cell1, vec2<f32>(127.1, 311.7))) * 43758.5453);
+        let ph1 = fract(tRain * (1.9 + h1 * 1.3) + h1 * 6.28);
+        let ring1 = smoothstep(0.055, 0.0, abs(length(f1) - ph1 * 0.44)) * (1.0 - ph1);
+
+        let g2 = in.localPos.xz * 21.0 + vec2<f32>(3.7, -5.2);
+        let cell2 = floor(g2);
+        let f2 = fract(g2) - 0.5;
+        let h2 = fract(sin(dot(cell2, vec2<f32>(269.5, 183.3))) * 43758.5453);
+        let ph2 = fract(tRain * (2.3 + h2 * 1.5) + h2 * 9.13);
+        let ring2 = smoothstep(0.055, 0.0, abs(length(f2) - ph2 * 0.42)) * (1.0 - ph2);
+
+        let splashSpec = (ring1 * 0.65 + ring2 * 0.55) * rain * n.y * (0.48 + bilgePool * 0.95);
+        col = col + vec3<f32>(0.76, 0.84, 0.96) * splashSpec;
     }
 
     if (in.worldPos.y < waterY) {
@@ -157,6 +178,36 @@ fn evalBoatSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     return vec4<f32>(pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
 `;
+
+function pushVertMirrorX(dst, src, o) {
+    dst.push(-src[o], src[o + 1], src[o + 2], -src[o + 3], src[o + 4], src[o + 5], src[o + 6], src[o + 7]);
+}
+
+function mirrorTrisX(src) {
+    const out = [];
+    for (let i = 0; i + 23 < src.length; i += 24) {
+        pushVertMirrorX(out, src, i);
+        pushVertMirrorX(out, src, i + 16);
+        pushVertMirrorX(out, src, i + 8);
+    }
+    return out;
+}
+
+function mirrorHullFromLeft(src) {
+    const out = [];
+    for (let i = 0; i + 23 < src.length; i += 24) {
+        const cx = (src[i] + src[i + 8] + src[i + 16]) / 3;
+        if (cx <= 0.02) {
+            for (let k = 0; k < 24; k++) out.push(src[i + k]);
+            if (cx < -0.02) {
+                pushVertMirrorX(out, src, i);
+                pushVertMirrorX(out, src, i + 16);
+                pushVertMirrorX(out, src, i + 8);
+            }
+        }
+    }
+    return out.length >= 24 ? out : Array.from(src);
+}
 
 function shiftVerticesZ(verts, dz) {
     if (!verts || Math.abs(dz) < 1e-5) return verts;
@@ -376,7 +427,7 @@ export function createBoatSystem({
     startX = 69.2, startZ = 69.5, startYaw = 1.55,
     isSolidAt, spawnRipple, stormAudio
 }) {
-    let bx = startX, by = WATER_Y - 0.08, bz = startZ, boatYaw = startYaw;
+    let bx = startX, by = WATER_Y - 0.015, bz = startZ, boatYaw = startYaw;
     let speed = 0.0, turnVel = 0.0, inBoat = false, canBoard = false;
     let meshReady = false, texReady = false;
     let paddleEquip = 0.0, grabReach = 0.0, rowPhase = 0.0, driveHoldTimer = 0.0;
@@ -389,7 +440,7 @@ export function createBoatSystem({
     let roll = 0.0, rollVel = 0.0;
 
     const boatScale = 1.05;
-    const BOAT_WATER_Y_OFFSET = -0.075;
+    const BOAT_WATER_Y_OFFSET = -0.015;
     const seatOffset = [0.0, -0.45, 0.14];
     let hullMinY = 0.0;
     const SOLID_HALF_W = 0.66;
@@ -551,9 +602,10 @@ export function createBoatSystem({
 
                     const rawHull = data.groups.hull && data.groups.hull.vertices;
                     if (Array.isArray(rawHull) && rawHull.length >= 24) {
+                        const symHull = mirrorHullFromLeft(rawHull);
                         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-                        for (let i = 0; i < rawHull.length; i += 8) {
-                            const x = rawHull[i], y = rawHull[i + 1], z = rawHull[i + 2];
+                        for (let i = 0; i < symHull.length; i += 8) {
+                            const x = symHull[i], y = symHull[i + 1], z = symHull[i + 2];
                             if (x < minX) minX = x; if (x > maxX) maxX = x;
                             if (y < minY) minY = y; if (y > maxY) maxY = y;
                             if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
@@ -565,7 +617,7 @@ export function createBoatSystem({
                             hullBounds.minY = minY; hullBounds.maxY = maxY;
                             hullBounds.minZ = minZ - hullCenterZ; hullBounds.maxZ = maxZ - hullCenterZ;
                         }
-                        uploadVertexGroup("hull", shiftVerticesZ(rawHull, -hullCenterZ), [0, 0, 0]);
+                        uploadVertexGroup("hull", shiftVerticesZ(symHull, -hullCenterZ), [0, 0, 0]);
                     }
 
                     const leftGrp = data.groups.paddle_left;
@@ -574,19 +626,15 @@ export function createBoatSystem({
                         const rp = Array.isArray(leftGrp.pivot) && leftGrp.pivot.length === 3 ? leftGrp.pivot : [-0.5625, 0.6875, -0.1875];
                         const lPivot = [rp[0], rp[1], rp[2] - hullCenterZ];
                         uploadVertexGroup("paddle_left", lVerts, lPivot, computeStowTransform(lVerts, lPivot, hullBounds, -1));
-                    }
 
-                    const rightGrp = data.groups.paddle_right;
-                    if (rightGrp && Array.isArray(rightGrp.vertices) && rightGrp.vertices.length >= 24) {
-                        const rVerts = shiftVerticesZ(rightGrp.vertices, -hullCenterZ);
-                        const rp = Array.isArray(rightGrp.pivot) && rightGrp.pivot.length === 3 ? rightGrp.pivot : [0.5625, 0.6875, -0.1875];
-                        const rPivot = [rp[0], rp[1], rp[2] - hullCenterZ];
+                        const rVerts = mirrorTrisX(lVerts);
+                        const rPivot = [-lPivot[0], lPivot[1], lPivot[2]];
                         uploadVertexGroup("paddle_right", rVerts, rPivot, computeStowTransform(rVerts, rPivot, hullBounds, 1));
                     }
 
                     meshReady = Boolean(groupsData.hull.buffer);
                     logLoad(
-                        "Loaded boat mesh: " + p + " (hull:" + groupsData.hull.count +
+                        "Loaded boat mesh (mirrored L->R): " + p + " (hull:" + groupsData.hull.count +
                         " L:" + groupsData.paddle_left.count + " R:" + groupsData.paddle_right.count + ")",
                         "ok"
                     );
@@ -786,7 +834,7 @@ export function createBoatSystem({
         rollVel += ((targetRoll - roll) * 22.0 - rollVel * 5.8) * sDt;
         roll += rollVel * sDt;
 
-        const loadSink = inBoat ? -0.025 : 0.0;
+        const loadSink = inBoat ? -0.02 : 0.0;
         by = WATER_Y + BOAT_WATER_Y_OFFSET + loadSink + bobY;
 
         const rowingIntensity = inBoat ? Math.min(1.0, Math.hypot(moveInput, turnInput * 0.9) + Math.min(1.0, Math.abs(speed) / 3.0)) : 0.0;
@@ -840,7 +888,7 @@ export function createBoatSystem({
     }
 
     function renderRasterPass(encoder, colorView, width, height, {
-        cam, boatInfo, rainAmount, unifiedFill, flash, bolt, stormDark, wetness, depthView
+        cam, boatInfo, rainAmount, unifiedFill, flash, bolt, stormDark, wetness, depthView, tSec = 0
     }) {
         if (!meshReady || !pipeline || !partUniformBuffer || !bindGroups[0] || !groupsData.hull.buffer) return;
         const dView = depthView || ensureFallbackDepthTexture(width, height);
@@ -878,7 +926,7 @@ export function createBoatSystem({
             partUniformData[32] = cam.x;
             partUniformData[33] = cam.y;
             partUniformData[34] = cam.z;
-            partUniformData[35] = 0;
+            partUniformData[35] = tSec;
             partUniformData[36] = -0.24;
             partUniformData[37] = 0.54;
             partUniformData[38] = -0.806;
