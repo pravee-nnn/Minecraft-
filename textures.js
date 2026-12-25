@@ -1,11 +1,24 @@
 // @ts-nocheck
-// textures.js — Fast parallel PBR texture array loader with live HTTP error diagnostics
+// textures.js - Concurrency-limited PBR texture array loader (4 workers, prefix caching, 10s timeout)
 
 import { withTimeout } from "./world.js";
 
 const logLoad = (msg, type = "info") => {
     if (window.__logLoad) window.__logLoad(msg, type);
 };
+
+async function mapWithConcurrency(items, limit, fn) {
+    const results = new Array(items.length);
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (nextIdx < items.length) {
+            const i = nextIdx++;
+            results[i] = await fn(items[i], i);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
 
 function smoothHeightField(src, size, rad) {
     const tmp = new Float32Array(size * size);
@@ -34,29 +47,17 @@ function smoothHeightField(src, size, rad) {
     return dst;
 }
 
-function blockPaths(names) {
-    const out = [];
-    for (const n of names) {
-        out.push(
-            `./assets/textures/block/${n}`,
-            `./assets/textures/blocks/${n}`,
-            `./${n}`
-        );
-    }
-    return out;
-}
+const BLOCK_PREFIXES = [
+    new URL("./assets/textures/block/", import.meta.url).href,
+    new URL("./assets/textures/blocks/", import.meta.url).href,
+    new URL("./", import.meta.url).href
+];
 
-function stevePaths(names) {
-    const out = [];
-    for (const n of names) {
-        out.push(
-            `./assets/textures/entity/steve/${n}`,
-            `./assets/textures/entities/steve/${n}`,
-            `./${n}`
-        );
-    }
-    return out;
-}
+const STEVE_PREFIXES = [
+    new URL("./assets/textures/entity/steve/", import.meta.url).href,
+    new URL("./assets/textures/entities/steve/", import.meta.url).href,
+    new URL("./", import.meta.url).href
+];
 
 function drawFallbackSteveFace(c, s) {
     const u = s / 8;
@@ -102,7 +103,7 @@ export async function buildTextureArray(device, onStatus) {
 
     try {
         texArray = device.createTexture({
-            label: `OG PBR Array (${texSize})`,
+            label: "OG PBR Array (" + texSize + ")",
             size: [texSize, texSize, layerCount],
             mipLevelCount: mipLevels,
             format: "rgba8unorm",
@@ -119,28 +120,43 @@ export async function buildTextureArray(device, onStatus) {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
         });
     }
-    logLoad(`Allocated ${texSize}x${texSize}x${layerCount} PBR texture array`, "ok");
+    logLoad("Allocated " + texSize + "x" + texSize + "x" + layerCount + " PBR texture array", "ok");
 
     let loggedFirstError = false;
-    async function fetchBitmap(paths, label) {
+    let cachedBlockPrefix = null;
+    let cachedStevePrefix = null;
+
+    async function fetchBitmapFromGroup(names, prefixes, isSteve, label) {
+        const cached = isSteve ? cachedStevePrefix : cachedBlockPrefix;
+        const orderedPrefixes = cached
+            ? [cached, ...prefixes.filter((p) => p !== cached)]
+            : prefixes;
+
         let lastErr = "no response";
-        for (const p of paths) {
-            try {
-                const r = await withTimeout(fetch(p), 2500, null);
-                if (!r) { lastErr = `timeout on ${p}`; continue; }
-                if (!r.ok) { lastErr = `HTTP ${r.status} on ${p}`; continue; }
-                const blob = await withTimeout(r.blob(), 2500, null);
-                if (!blob) { lastErr = `blob timeout on ${p}`; continue; }
-                const bmp = await withTimeout(createImageBitmap(blob), 2500, null);
-                if (bmp) return bmp;
-                lastErr = `decode failed on ${p}`;
-            } catch (e) {
-                lastErr = `${e.message || e} on ${p}`;
+        for (const prefix of orderedPrefixes) {
+            for (const name of names) {
+                const url = prefix + name;
+                try {
+                    const r = await withTimeout(fetch(url), 10000, null);
+                    if (!r) { lastErr = "timeout on " + url; continue; }
+                    if (!r.ok) { lastErr = "HTTP " + r.status + " on " + url; continue; }
+                    const blob = await withTimeout(r.blob(), 10000, null);
+                    if (!blob) { lastErr = "blob timeout on " + url; continue; }
+                    const bmp = await withTimeout(createImageBitmap(blob), 10000, null);
+                    if (bmp) {
+                        if (isSteve) cachedStevePrefix = prefix;
+                        else cachedBlockPrefix = prefix;
+                        return bmp;
+                    }
+                    lastErr = "decode failed on " + url;
+                } catch (e) {
+                    lastErr = (e.message || e) + " on " + url;
+                }
             }
         }
         if (!loggedFirstError) {
             loggedFirstError = true;
-            logLoad(`First texture error (${label}): ${lastErr}`, "err");
+            logLoad("First texture error (" + label + "): " + lastErr, "err");
         }
         return null;
     }
@@ -172,7 +188,7 @@ export async function buildTextureArray(device, onStatus) {
     }
 
     function uploadSolidFallback(layer, rgba) {
-        const fill = `rgba(${rgba[0]},${rgba[1]},${rgba[2]},${rgba[3] / 255})`;
+        const fill = "rgba(" + rgba[0] + "," + rgba[1] + "," + rgba[2] + "," + (rgba[3] / 255) + ")";
         let cur = texSize;
         for (let l = 0; l < mipLevels; l++) {
             mipCanvas.width = cur;
@@ -207,23 +223,25 @@ export async function buildTextureArray(device, onStatus) {
     let loadedFiles = 0;
     let totalFiles = 0;
 
-    // 1. Base block textures (fetched in parallel)
+    // 1. Base block textures (4 concurrent workers)
     setStatus("Loading base block textures...");
     const baseDefs = [
-        { layer: 0,  names: ["seasoiltop.png"],                             fb: [155, 145, 118, 255], label: "seasoiltop.png" },
-        { layer: 1,  names: ["seasoilside.png"],                            fb: [120, 108, 86, 255],  label: "seasoilside.png" },
-        { layer: 2,  names: ["1000201365_basecolor.png", "farmlandtop.png"],fb: [102, 72, 48, 255],   label: "1000201365_basecolor.png" },
-        { layer: 3,  names: ["farmlandside.png"],                           fb: [118, 86, 58, 255],   label: "farmlandside.png" },
-        { layer: 4,  names: ["Podzoltop.png", "podzoltop.png"],             fb: [112, 82, 46, 255],   label: "Podzoltop.png" },
-        { layer: 5,  names: ["Podzolside.png", "podzolside.png"],           fb: [104, 76, 50, 255],   label: "Podzolside.png" },
-        { layer: 6,  names: ["1000200237_basecolor.png"],                   fb: [74, 134, 46, 255],   label: "1000200237_basecolor.png" },
-        { layer: 7,  names: ["1000200237_normal.png"],                      fb: [128, 128, 255, 255], label: "1000200237_normal.png" },
-        { layer: 9,  names: ["1000200235_basecolor.png"],                   fb: [96, 118, 64, 255],   label: "1000200235_basecolor.png" },
-        { layer: 12, names: ["bottomgrass.png"],                            fb: [110, 82, 56, 255],   label: "bottomgrass.png" }
+        { layer: 0,  names: ["seasoiltop.png"],                              fb: [155, 145, 118, 255], label: "seasoiltop.png" },
+        { layer: 1,  names: ["seasoilside.png"],                             fb: [120, 108, 86, 255],  label: "seasoilside.png" },
+        { layer: 2,  names: ["1000201365_basecolor.png", "farmlandtop.png"], fb: [102, 72, 48, 255],   label: "1000201365_basecolor.png" },
+        { layer: 3,  names: ["farmlandside.png"],                            fb: [118, 86, 58, 255],   label: "farmlandside.png" },
+        { layer: 4,  names: ["Podzoltop.png", "podzoltop.png"],              fb: [112, 82, 46, 255],   label: "Podzoltop.png" },
+        { layer: 5,  names: ["Podzolside.png", "podzolside.png"],            fb: [104, 76, 50, 255],   label: "Podzolside.png" },
+        { layer: 6,  names: ["1000200237_basecolor.png"],                    fb: [74, 134, 46, 255],   label: "1000200237_basecolor.png" },
+        { layer: 7,  names: ["1000200237_normal.png"],                       fb: [128, 128, 255, 255], label: "1000200237_normal.png" },
+        { layer: 9,  names: ["1000200235_basecolor.png"],                    fb: [96, 118, 64, 255],   label: "1000200235_basecolor.png" },
+        { layer: 12, names: ["bottomgrass.png"],                             fb: [110, 82, 56, 255],   label: "bottomgrass.png" }
     ];
 
     totalFiles += baseDefs.length;
-    const baseBitmaps = await Promise.all(baseDefs.map((d) => fetchBitmap(blockPaths(d.names), d.label)));
+    const baseBitmaps = await mapWithConcurrency(baseDefs, 4, (d) =>
+        fetchBitmapFromGroup(d.names, BLOCK_PREFIXES, false, d.label)
+    );
 
     const farmLum = new Uint8Array(pixelCount);
     farmLum.fill(80);
@@ -244,22 +262,30 @@ export async function buildTextureArray(device, onStatus) {
                 }
             }
             uploadMipmapped(def.layer);
-            if (def.layer === 7) uploadMipmapped(10); // share grass normal for grass side
+            if (def.layer === 7) uploadMipmapped(10);
             bmp.close();
         } else {
-            logLoad(`Missing texture (fallback): ${def.label}`, "warn");
+            logLoad("Missing texture (fallback): " + def.label, "warn");
             uploadSolidFallback(def.layer, def.fb);
             if (def.layer === 7) uploadSolidFallback(10, def.fb);
         }
     }
-    logLoad(`Base block textures uploaded (${baseOk}/${baseDefs.length})`, baseOk > 0 ? "ok" : "warn");
+    logLoad("Base block textures uploaded (" + baseOk + "/" + baseDefs.length + ")", baseOk > 0 ? "ok" : "warn");
     await nextFrameYield();
 
-    // 2. Grass PBR maps (parallel)
+    // 2. Grass PBR maps (4 concurrent workers)
     setStatus("Loading Grass PBR maps...");
     totalFiles += 5;
-    const grassNames = ["1000200237_ao.png", "1000200237_roughness.png", "1000200237_metallic.png", "1000200237_height.png", "1000200237_bump.png"];
-    const grassBmps = await Promise.all(grassNames.map((n) => fetchBitmap(blockPaths([n]), n)));
+    const grassNames = [
+        "1000200237_ao.png",
+        "1000200237_roughness.png",
+        "1000200237_metallic.png",
+        "1000200237_height.png",
+        "1000200237_bump.png"
+    ];
+    const grassBmps = await mapWithConcurrency(grassNames, 4, (n) =>
+        fetchBitmapFromGroup([n], BLOCK_PREFIXES, false, n)
+    );
     const [gAo, gR, gM, gH, gB] = grassBmps.map(bitmapToGray);
     const grassOk = [gAo, gR, gM, gH, gB].filter(Boolean).length;
     loadedFiles += grassOk;
@@ -281,17 +307,23 @@ export async function buildTextureArray(device, onStatus) {
         uploadSolidFallback(8, [255, 205, 0, 128]);
         uploadSolidFallback(11, [255, 205, 0, 128]);
     }
-    logLoad(`Grass PBR maps loaded: ${grassOk}/5`, grassOk > 0 ? "ok" : "warn");
+    logLoad("Grass PBR maps loaded: " + grassOk + "/5", grassOk > 0 ? "ok" : "warn");
     await nextFrameYield();
 
-    // 3. Farmland Normal & Packed PBR (parallel)
+    // 3. Farmland Normal & Packed PBR (4 concurrent workers)
     setStatus("Loading Farmland PBR maps...");
     totalFiles += 6;
     const farmNames = [
-        "1000201365_normal.png", "1000201365_ao.png", "1000201365_roughness.png",
-        "1000201365_metallic.png", "1000201365_height.png", "1000201365_bump.png"
+        "1000201365_normal.png",
+        "1000201365_ao.png",
+        "1000201365_roughness.png",
+        "1000201365_metallic.png",
+        "1000201365_height.png",
+        "1000201365_bump.png"
     ];
-    const [fNormBmp, ...farmPbrBmps] = await Promise.all(farmNames.map((n) => fetchBitmap(blockPaths([n]), n)));
+    const [fNormBmp, ...farmPbrBmps] = await mapWithConcurrency(farmNames, 4, (n) =>
+        fetchBitmapFromGroup([n], BLOCK_PREFIXES, false, n)
+    );
     if (fNormBmp) {
         loadedFiles++;
         workCtx.clearRect(0, 0, texSize, texSize);
@@ -334,18 +366,24 @@ export async function buildTextureArray(device, onStatus) {
     } else {
         uploadSolidFallback(32, [200, 215, 0, 128]);
     }
-    logLoad(`Farmland PBR maps loaded: ${(fNormBmp ? 1 : 0) + farmPbrOk}/6`, (fNormBmp || farmPbrOk > 0) ? "ok" : "warn");
+    logLoad("Farmland PBR maps loaded: " + ((fNormBmp ? 1 : 0) + farmPbrOk) + "/6", (fNormBmp || farmPbrOk > 0) ? "ok" : "warn");
     await nextFrameYield();
 
-    // 4. Steve PBR atlas set (parallel)
+    // 4. Steve PBR atlas set (4 concurrent workers)
     setStatus("Loading Steve 1000217732 PBR...");
     totalFiles += 7;
     const steveNames = [
-        "1000217732_basecolor.png", "1000217732_normal.png",
-        "1000217732_ao.png", "1000217732_roughness.png",
-        "1000217732_metallic.png", "1000217732_height.png", "1000217732_bump.png"
+        "1000217732_basecolor.png",
+        "1000217732_normal.png",
+        "1000217732_ao.png",
+        "1000217732_roughness.png",
+        "1000217732_metallic.png",
+        "1000217732_height.png",
+        "1000217732_bump.png"
     ];
-    const [sBase, sNorm, ...steveGrayBmps] = await Promise.all(steveNames.map((n) => fetchBitmap(stevePaths([n]), n)));
+    const [sBase, sNorm, ...steveGrayBmps] = await mapWithConcurrency(steveNames, 4, (n) =>
+        fetchBitmapFromGroup([n], STEVE_PREFIXES, true, n)
+    );
     const [sAo, sR, sM, sH, sB] = steveGrayBmps.map(bitmapToGray);
     const sOk = [sBase, sNorm, sAo, sR, sM, sH, sB].filter(Boolean).length;
     loadedFiles += sOk;
@@ -394,7 +432,7 @@ export async function buildTextureArray(device, onStatus) {
 
     if (sBase) sBase.close();
     if (sNorm) sNorm.close();
-    logLoad(`Steve PBR loaded: ${sOk}/7`, sOk > 0 ? "ok" : "warn");
+    logLoad("Steve PBR loaded: " + sOk + "/7", sOk > 0 ? "ok" : "warn");
 
     workCanvas.width = 1;
     workCanvas.height = 1;
