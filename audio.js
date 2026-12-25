@@ -1,9 +1,9 @@
 // @ts-nocheck
-// audio.js — Abort-safe spatial Web Audio engine for rain, physics-delayed thunder, water ambience, wading & underwater swim SFX
+// audio.js — Zero-lag spatial Web Audio: water.ogg ambience bed, situational water_wander & water_through, rain & physics thunder
 
 const logLoad = (msg, type = "info") => window.__logLoad?.(msg, type);
 
-async function fetchArrayBuffer(url, timeoutMs = 3000) {
+async function fetchArrayBuffer(url, timeoutMs = 3500) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -30,6 +30,19 @@ async function runPool(items, concurrency, worker) {
     return results;
 }
 
+// Finds first audible sample so footsteps/splashes fire with zero leading-silence lag
+function computeLeadingTrim(audioBuffer, threshold = 0.008) {
+    if (!audioBuffer || audioBuffer.numberOfChannels === 0) return 0;
+    const data = audioBuffer.getChannelData(0);
+    const maxScan = Math.min(data.length, Math.floor(audioBuffer.sampleRate * 0.25));
+    for (let i = 0; i < maxScan; i++) {
+        if (Math.abs(data[i]) >= threshold) {
+            return Math.max(0, (i - 64) / audioBuffer.sampleRate);
+        }
+    }
+    return 0;
+}
+
 export class StormWaterAudioEngine {
     constructor() {
         this.ctx = null;
@@ -39,6 +52,7 @@ export class StormWaterAudioEngine {
         this.masterGain = null;
         this.worldBus = null;
         this.worldFilter = null;
+
         this.rainGain = null;
         this.rainFilter = null;
         this.rainSource = null;
@@ -54,24 +68,42 @@ export class StormWaterAudioEngine {
         this.wanderBufs = [];
         this.throughBufs = [];
         this.waterBedBuf = null;
+
+        this.trimOffsets = new WeakMap();
+        this._lastIdx = { wander: -1, through: -1, thunder: -1 };
     }
 
-    async _decodeUrl(url, timeoutMs = 3000) {
+    async _decodeUrl(url, timeoutMs = 3500, trim = false) {
         const arr = await fetchArrayBuffer(url, timeoutMs);
         if (!arr || !this.ctx) return null;
         try {
-            return await this.ctx.decodeAudioData(arr);
+            const buf = await this.ctx.decodeAudioData(arr);
+            if (buf && trim) {
+                this.trimOffsets.set(buf, computeLeadingTrim(buf));
+            }
+            return buf;
         } catch {
             return null;
         }
     }
 
-    async _detectDir(primaryDir, testFile) {
-        const first = await this._decodeUrl(`${primaryDir}${testFile}`, 2500);
+    async _detectDir(primaryDir, testFile, trim = false) {
+        const first = await this._decodeUrl(`${primaryDir}${testFile}`, 3000, trim);
         if (first) return { dir: primaryDir, firstBuf: first };
-        const fallback = await this._decodeUrl(`./${testFile}`, 2000);
+        const fallback = await this._decodeUrl(`./${testFile}`, 2500, trim);
         if (fallback) return { dir: "./", firstBuf: fallback };
         return { dir: primaryDir, firstBuf: null };
+    }
+
+    _pickNonRepeating(list, key) {
+        if (!list || list.length === 0) return null;
+        if (list.length === 1) return list[0];
+        let idx = Math.floor(Math.random() * list.length);
+        if (idx === this._lastIdx[key]) {
+            idx = (idx + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
+        }
+        this._lastIdx[key] = idx;
+        return list[idx];
     }
 
     async preloadAll() {
@@ -81,43 +113,40 @@ export class StormWaterAudioEngine {
                 logLoad("Web Audio API unavailable", "warn");
                 return;
             }
-            this.ctx = new AudioCtx();
+            this.ctx = new AudioCtx({ latencyHint: "interactive" });
             this._buildGraph();
         }
 
-        // Probe ambient & weather folders once so missing paths don't spam sockets
+        // Probe water.ogg directly first (matches assets/sounds/ambient/water.ogg)
         const [ambProbe, wthProbe] = await Promise.all([
-            this._detectDir("./assets/sounds/ambient/", "water_stereofix.ogg"),
-            this._detectDir("./assets/sounds/weather/", "rain1.ogg")
+            this._detectDir("./assets/sounds/ambient/", "water.ogg", false),
+            this._detectDir("./assets/sounds/weather/", "rain1.ogg", false)
         ]);
 
         const ambDir = ambProbe.dir;
         const wthDir = wthProbe.dir;
 
-        this.waterBedBuf = ambProbe.firstBuf || await this._decodeUrl(`${ambDir}water.ogg`, 2500);
+        this.waterBedBuf = ambProbe.firstBuf || await this._decodeUrl(`${ambDir}water_stereofix.ogg`, 2500, false);
 
         const weatherJobs = [
-            { group: "rain", url: null, preloaded: wthProbe.firstBuf },
-            { group: "rain", url: `${wthDir}rain2.ogg` },
-            { group: "rain", url: `${wthDir}rain3.ogg` },
-            { group: "thunder", url: `${wthDir}thunder1.ogg` },
-            { group: "thunder", url: `${wthDir}thunder2.ogg` },
-            { group: "thunder", url: `${wthDir}thunder3.ogg` },
-            { group: "thunder", url: `${wthDir}thunder4.ogg` }
+            { group: "rain", url: null, preloaded: wthProbe.firstBuf, trim: false },
+            { group: "rain", url: `${wthDir}rain2.ogg`, trim: false },
+            { group: "rain", url: `${wthDir}rain3.ogg`, trim: false },
+            { group: "thunder", url: `${wthDir}thunder1.ogg`, trim: false },
+            { group: "thunder", url: `${wthDir}thunder2.ogg`, trim: false },
+            { group: "thunder", url: `${wthDir}thunder3.ogg`, trim: false },
+            { group: "thunder", url: `${wthDir}thunder4.ogg`, trim: false }
         ];
 
         const ambientJobs = [
-            ...[1, 2, 3, 4, 5].map((i) => ({ group: "wander", url: `${ambDir}water_wander${i}.ogg` })),
-            ...Array.from({ length: 11 }, (_, i) => ({ group: "through", url: `${ambDir}water_through${i + 1}.ogg` }))
+            ...[1, 2, 3, 4, 5].map((i) => ({ group: "wander", url: `${ambDir}water_wander${i}.ogg`, trim: true })),
+            ...Array.from({ length: 11 }, (_, i) => ({ group: "through", url: `${ambDir}water_through${i + 1}.ogg`, trim: true }))
         ];
 
-        const allJobs = [...weatherJobs, ...ambientJobs];
-
-        // Limit concurrency to 3 so local dev servers (e.g. 127.0.0.1:8158) don't stall
-        const decoded = await runPool(allJobs, 3, async (job) => {
+        const decoded = await runPool([...weatherJobs, ...ambientJobs], 4, async (job) => {
             if (job.preloaded) return { group: job.group, buf: job.preloaded };
             if (!job.url) return { group: job.group, buf: null };
-            const buf = await this._decodeUrl(job.url, 2500);
+            const buf = await this._decodeUrl(job.url, 3000, job.trim);
             return { group: job.group, buf };
         });
 
@@ -134,7 +163,7 @@ export class StormWaterAudioEngine {
             this.throughBufs.length;
 
         logLoad(
-            `Audio loaded (${totalLoaded} clips: bed=${this.waterBedBuf ? 1 : 0}, r=${this.rainBufs.length}, th=${this.thunderBufs.length}, w=${this.wanderBufs.length}, t=${this.throughBufs.length})`,
+            `Audio ready (${totalLoaded} clips: water.ogg=${this.waterBedBuf ? 1 : 0}, r=${this.rainBufs.length}, th=${this.thunderBufs.length}, wander=${this.wanderBufs.length}, through=${this.throughBufs.length})`,
             totalLoaded > 0 ? "ok" : "warn"
         );
 
@@ -144,7 +173,7 @@ export class StormWaterAudioEngine {
     _buildGraph() {
         const ctx = this.ctx;
         this.masterGain = ctx.createGain();
-        this.masterGain.gain.value = this.enabled ? 0.9 : 0.0;
+        this.masterGain.gain.value = this.enabled ? 0.92 : 0.0;
         this.masterGain.connect(ctx.destination);
 
         this.worldFilter = ctx.createBiquadFilter();
@@ -167,7 +196,7 @@ export class StormWaterAudioEngine {
 
         this.waterBedFilter = ctx.createBiquadFilter();
         this.waterBedFilter.type = "lowpass";
-        this.waterBedFilter.frequency.value = 4800;
+        this.waterBedFilter.frequency.value = 5200;
         this.waterBedGain = ctx.createGain();
         this.waterBedGain.gain.value = 0.0;
 
@@ -215,7 +244,7 @@ export class StormWaterAudioEngine {
     setEnabled(val) {
         this.enabled = Boolean(val);
         if (this.masterGain && this.ctx) {
-            this.masterGain.gain.setTargetAtTime(this.enabled ? 0.9 : 0.0, this.ctx.currentTime, 0.05);
+            this.masterGain.gain.setTargetAtTime(this.enabled ? 0.92 : 0.0, this.ctx.currentTime, 0.05);
         }
     }
 
@@ -223,25 +252,29 @@ export class StormWaterAudioEngine {
         if (!this.ctx || !this.unlocked || !this.enabled) return;
         const t = this.ctx.currentTime;
 
-        const targetWorldCutoff = underwater ? 580 : 18000;
-        this.worldFilter.frequency.setTargetAtTime(targetWorldCutoff, t, 0.14);
+        const targetWorldCutoff = underwater ? 620 : 18000;
+        this.worldFilter.frequency.setTargetAtTime(targetWorldCutoff, t, 0.12);
 
         const targetRainGain = Math.min(0.62, rainAmount * (underwater ? 0.16 : 0.56) + unifiedFill * 0.06);
-        this.rainGain.gain.setTargetAtTime(targetRainGain, t, 0.18);
-        this.rainFilter.frequency.setTargetAtTime(underwater ? 460 : 9500 + rainAmount * 4500, t, 0.18);
+        this.rainGain.gain.setTargetAtTime(targetRainGain, t, 0.16);
+        this.rainFilter.frequency.setTargetAtTime(underwater ? 460 : 9500 + rainAmount * 4500, t, 0.16);
 
-        const targetBedGain = underwater ? 0.42 : nearWater * 0.24;
-        this.waterBedGain.gain.setTargetAtTime(targetBedGain, t, 0.22);
-        this.waterBedFilter.frequency.setTargetAtTime(underwater ? 680 : 4200, t, 0.22);
+        // Continuous water.ogg ambience bed (stronger & warm underwater, stereo-panned near shore)
+        const targetBedGain = underwater ? 0.52 : Math.min(0.36, nearWater * 0.32 + unifiedFill * 0.08);
+        this.waterBedGain.gain.setTargetAtTime(targetBedGain, t, 0.18);
+        this.waterBedFilter.frequency.setTargetAtTime(underwater ? 780 : 4800, t, 0.18);
 
         if (this.waterBedPan) {
-            this.waterBedPan.pan.setTargetAtTime(Math.max(-0.85, Math.min(0.85, panX)), t, 0.18);
+            this.waterBedPan.pan.setTargetAtTime(underwater ? 0 : Math.max(-0.85, Math.min(0.85, panX)), t, 0.16);
         }
     }
 
     _playOneShot(buf, { gain = 0.5, rate = 1.0, pan = 0.0, cutoff = 18000, delay = 0 } = {}) {
         if (!this.ctx || !this.unlocked || !this.enabled || !buf) return;
+        if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+
         const now = this.ctx.currentTime + Math.max(0, delay);
+        const offset = Math.min(this.trimOffsets.get(buf) || 0, buf.duration * 0.45);
 
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
@@ -265,12 +298,12 @@ export class StormWaterAudioEngine {
         }
         gn.connect(this.worldBus);
 
-        try { src.start(now); } catch {}
+        try { src.start(now, offset); } catch {}
     }
 
     playThunderPhysics(distMeters = 120, panX = 0, underwater = false) {
-        if (this.thunderBufs.length === 0) return;
-        const buf = this.thunderBufs[Math.floor(Math.random() * this.thunderBufs.length)];
+        const buf = this._pickNonRepeating(this.thunderBufs, "thunder");
+        if (!buf) return;
         const delay = Math.min(1.6, Math.max(0.08, distMeters / 343));
         const atten = Math.max(0.28, 1.0 - distMeters / 420);
         const cutoff = underwater ? 380 : Math.max(1200, 14000 - distMeters * 28);
@@ -283,43 +316,47 @@ export class StormWaterAudioEngine {
         });
     }
 
+    // Tap water / splash surface -> water_through
     playHandSplash(underwater = false) {
-        if (this.throughBufs.length === 0) return;
-        const buf = this.throughBufs[Math.floor(Math.random() * this.throughBufs.length)];
+        const buf = this._pickNonRepeating(this.throughBufs.length ? this.throughBufs : this.wanderBufs, "through");
+        if (!buf) return;
         this._playOneShot(buf, {
-            gain: underwater ? 0.36 : 0.48,
-            rate: 0.92 + Math.random() * 0.22,
-            cutoff: underwater ? 520 : 8500
+            gain: underwater ? 0.38 : 0.52,
+            rate: 0.94 + Math.random() * 0.20,
+            cutoff: underwater ? 620 : 9500
         });
     }
 
-    playWadingStep(underwater = false) {
-        if (this.throughBufs.length === 0) return;
-        const buf = this.throughBufs[Math.floor(Math.random() * this.throughBufs.length)];
+    // Walking / wading in shallow water -> water_wander (zero lag)
+    playWadingStep(underwater = false, strength = 1.0) {
+        const buf = this._pickNonRepeating(this.wanderBufs.length ? this.wanderBufs : this.throughBufs, "wander");
+        if (!buf) return;
         this._playOneShot(buf, {
-            gain: underwater ? 0.24 : 0.32,
-            rate: 0.96 + Math.random() * 0.18,
-            cutoff: underwater ? 480 : 6400
+            gain: Math.min(0.65, (underwater ? 0.30 : 0.44) * strength),
+            rate: 0.94 + Math.random() * 0.18,
+            cutoff: underwater ? 680 : 8200
         });
     }
 
+    // Plunging, fast swimming strokes, oar strokes -> water_through
     playSwimThrough(underwater = false, strength = 1.0) {
-        if (this.throughBufs.length === 0) return;
-        const buf = this.throughBufs[Math.floor(Math.random() * this.throughBufs.length)];
+        const buf = this._pickNonRepeating(this.throughBufs.length ? this.throughBufs : this.wanderBufs, "through");
+        if (!buf) return;
         this._playOneShot(buf, {
-            gain: Math.min(0.62, 0.34 * strength),
-            rate: 0.85 + Math.random() * 0.24,
-            cutoff: underwater ? 560 : 7200
+            gain: Math.min(0.72, (underwater ? 0.40 : 0.52) * strength),
+            rate: 0.88 + Math.random() * 0.22,
+            cutoff: underwater ? 720 : 8800
         });
     }
 
-    playUnderwaterWander() {
-        if (this.wanderBufs.length === 0) return;
-        const buf = this.wanderBufs[Math.floor(Math.random() * this.wanderBufs.length)];
+    // Gentle underwater movement / drifting -> water_wander
+    playUnderwaterWander(strength = 1.0) {
+        const buf = this._pickNonRepeating(this.wanderBufs.length ? this.wanderBufs : this.throughBufs, "wander");
+        if (!buf) return;
         this._playOneShot(buf, {
-            gain: 0.28,
-            rate: 0.92 + Math.random() * 0.16,
-            cutoff: 900
+            gain: Math.min(0.55, 0.38 * strength),
+            rate: 0.90 + Math.random() * 0.16,
+            cutoff: 1050
         });
     }
 }
