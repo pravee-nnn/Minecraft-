@@ -1,24 +1,5 @@
 // @ts-nocheck
-// textures.js - Concurrency-limited PBR texture array loader (4 workers, prefix caching, 10s timeout)
-
-import { withTimeout } from "./world.js";
-
-const logLoad = (msg, type = "info") => {
-    if (window.__logLoad) window.__logLoad(msg, type);
-};
-
-async function mapWithConcurrency(items, limit, fn) {
-    const results = new Array(items.length);
-    let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-        while (nextIdx < items.length) {
-            const i = nextIdx++;
-            results[i] = await fn(items[i], i);
-        }
-    });
-    await Promise.all(workers);
-    return results;
-}
+// textures.js — Abort-safe PBR block texture loader + steve.png skin slicer (no Steve PBR)
 
 function smoothHeightField(src, size, rad) {
     const tmp = new Float32Array(size * size);
@@ -47,17 +28,54 @@ function smoothHeightField(src, size, rad) {
     return dst;
 }
 
-const BLOCK_PREFIXES = [
-    new URL("./assets/textures/block/", import.meta.url).href,
-    new URL("./assets/textures/blocks/", import.meta.url).href,
-    new URL("./", import.meta.url).href
-];
+const logLoad = (msg, type = "info") => window.__logLoad?.(msg, type);
+const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
 
-const STEVE_PREFIXES = [
-    new URL("./assets/textures/entity/steve/", import.meta.url).href,
-    new URL("./assets/textures/entities/steve/", import.meta.url).href,
-    new URL("./", import.meta.url).href
-];
+async function decodeBlobToSource(blob) {
+    if (typeof createImageBitmap === "function") {
+        try {
+            return await createImageBitmap(blob);
+        } catch {}
+    }
+    return await new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+        img.src = url;
+    });
+}
+
+function closeSource(src) {
+    if (src && typeof src.close === "function") src.close();
+}
+
+async function fetchOneImage(url, timeoutMs = 4500) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+        if (!res.ok) return { ok: false, img: null, reason: `HTTP ${res.status}`, url };
+        const blob = await res.blob();
+        const img = await decodeBlobToSource(blob);
+        return { ok: true, img, reason: "OK", url };
+    } catch (err) {
+        const reason = err && err.name === "AbortError" ? `timeout (${timeoutMs}ms)` : (err?.message || String(err));
+        return { ok: false, img: null, reason, url };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function fetchImageCandidates(urls, timeoutMs = 4500) {
+    let lastFail = null;
+    for (const url of urls) {
+        const r = await fetchOneImage(url, timeoutMs);
+        if (r.ok && r.img) return r;
+        lastFail = r;
+    }
+    return lastFail || { ok: false, img: null, reason: "no paths", url: urls[0] || "" };
+}
 
 function drawFallbackSteveFace(c, s) {
     const u = s / 8;
@@ -88,22 +106,18 @@ function drawFallbackSteveBodyBack(c, s) {
     c.fillStyle = "#0a8f9e"; c.fillRect(0, 0, s, s);
 }
 
-const nextFrameYield = () => new Promise((r) => setTimeout(r, 0));
-
 export async function buildTextureArray(device, onStatus) {
-    const setStatus = (msg) => {
-        if (onStatus) onStatus(msg);
-    };
+    const setStatus = (msg) => { if (onStatus) onStatus(msg); };
 
     const layerCount = 33;
-    const isMobile = (navigator.maxTouchPoints > 0) || Math.min(window.innerWidth, window.innerHeight) < 820;
+    const isMobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
     let texSize = isMobile ? 512 : 1024;
     let mipLevels = Math.floor(Math.log2(texSize)) + 1;
     let texArray = null;
 
     try {
         texArray = device.createTexture({
-            label: "OG PBR Array (" + texSize + ")",
+            label: `OG PBR Array (${texSize})`,
             size: [texSize, texSize, layerCount],
             mipLevelCount: mipLevels,
             format: "rgba8unorm",
@@ -120,46 +134,8 @@ export async function buildTextureArray(device, onStatus) {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
         });
     }
-    logLoad("Allocated " + texSize + "x" + texSize + "x" + layerCount + " PBR texture array", "ok");
 
-    let loggedFirstError = false;
-    let cachedBlockPrefix = null;
-    let cachedStevePrefix = null;
-
-    async function fetchBitmapFromGroup(names, prefixes, isSteve, label) {
-        const cached = isSteve ? cachedStevePrefix : cachedBlockPrefix;
-        const orderedPrefixes = cached
-            ? [cached, ...prefixes.filter((p) => p !== cached)]
-            : prefixes;
-
-        let lastErr = "no response";
-        for (const prefix of orderedPrefixes) {
-            for (const name of names) {
-                const url = prefix + name;
-                try {
-                    const r = await withTimeout(fetch(url), 10000, null);
-                    if (!r) { lastErr = "timeout on " + url; continue; }
-                    if (!r.ok) { lastErr = "HTTP " + r.status + " on " + url; continue; }
-                    const blob = await withTimeout(r.blob(), 10000, null);
-                    if (!blob) { lastErr = "blob timeout on " + url; continue; }
-                    const bmp = await withTimeout(createImageBitmap(blob), 10000, null);
-                    if (bmp) {
-                        if (isSteve) cachedStevePrefix = prefix;
-                        else cachedBlockPrefix = prefix;
-                        return bmp;
-                    }
-                    lastErr = "decode failed on " + url;
-                } catch (e) {
-                    lastErr = (e.message || e) + " on " + url;
-                }
-            }
-        }
-        if (!loggedFirstError) {
-            loggedFirstError = true;
-            logLoad("First texture error (" + label + "): " + lastErr, "err");
-        }
-        return null;
-    }
+    logLoad(`Allocated ${texSize}x${texSize}x${layerCount} texture array`, "ok");
 
     const workCanvas = document.createElement("canvas");
     workCanvas.width = texSize;
@@ -169,13 +145,13 @@ export async function buildTextureArray(device, onStatus) {
     const mipCtx = mipCanvas.getContext("2d");
     const pixelCount = texSize * texSize;
 
-    function uploadMipmapped(layer) {
+    function uploadMipmapped(layer, smooth = true) {
         let cur = texSize;
         for (let l = 0; l < mipLevels; l++) {
             mipCanvas.width = cur;
             mipCanvas.height = cur;
-            mipCtx.imageSmoothingEnabled = true;
-            mipCtx.imageSmoothingQuality = "medium";
+            mipCtx.imageSmoothingEnabled = smooth;
+            mipCtx.imageSmoothingQuality = "high";
             mipCtx.clearRect(0, 0, cur, cur);
             mipCtx.drawImage(workCanvas, 0, 0, cur, cur);
             device.queue.copyExternalImageToTexture(
@@ -187,28 +163,40 @@ export async function buildTextureArray(device, onStatus) {
         }
     }
 
-    function uploadSolidFallback(layer, rgba) {
-        const fill = "rgba(" + rgba[0] + "," + rgba[1] + "," + rgba[2] + "," + (rgba[3] / 255) + ")";
-        let cur = texSize;
-        for (let l = 0; l < mipLevels; l++) {
-            mipCanvas.width = cur;
-            mipCanvas.height = cur;
-            mipCtx.fillStyle = fill;
-            mipCtx.fillRect(0, 0, cur, cur);
-            device.queue.copyExternalImageToTexture(
-                { source: mipCanvas },
-                { texture: texArray, mipLevel: l, origin: [0, 0, layer] },
-                [cur, cur]
-            );
-            cur = Math.max(1, cur >> 1);
+    // Detect whether block textures live in ./assets/textures/block/ or root ./
+    setStatus("Probing block texture folder...");
+    let blockDir = "./assets/textures/block/";
+    let probeRes = await fetchOneImage("./assets/textures/block/seasoiltop.png", 4500);
+    if (!probeRes.ok) {
+        const rootProbe = await fetchOneImage("./seasoiltop.png", 3500);
+        if (rootProbe.ok) {
+            blockDir = "./";
+            probeRes = rootProbe;
         }
     }
+    logLoad(
+        probeRes.ok
+            ? `Block dir: ${blockDir} (seasoiltop.png OK)`
+            : `seasoiltop.png missing (${probeRes.reason} on ${probeRes.url}) — using ${blockDir}`,
+        probeRes.ok ? "ok" : "warn"
+    );
 
-    function bitmapToGray(bmp) {
-        if (!bmp) return null;
+    const bUrls = (names) => names.map((n) => `${blockDir}${n}`);
+
+    let loadedFiles = 0;
+    let totalFiles = 0;
+
+    async function fetchGray(names) {
+        totalFiles++;
+        const r = await fetchImageCandidates(bUrls(names), 4500);
+        if (!r.ok || !r.img) {
+            logLoad(`Skip ${names[0]} (${r.reason})`, "warn");
+            return null;
+        }
+        loadedFiles++;
         try {
             workCtx.clearRect(0, 0, texSize, texSize);
-            workCtx.drawImage(bmp, 0, 0, texSize, texSize);
+            workCtx.drawImage(r.img, 0, 0, texSize, texSize);
             const d = workCtx.getImageData(0, 0, texSize, texSize).data;
             const c = new Uint8Array(pixelCount);
             for (let i = 0; i < pixelCount; i++) c[i] = d[i * 4];
@@ -216,223 +204,204 @@ export async function buildTextureArray(device, onStatus) {
         } catch {
             return null;
         } finally {
-            bmp.close();
+            closeSource(r.img);
         }
     }
 
-    let loadedFiles = 0;
-    let totalFiles = 0;
-
-    // 1. Base block textures (4 concurrent workers)
-    setStatus("Loading base block textures...");
-    const baseDefs = [
-        { layer: 0,  names: ["seasoiltop.png"],                              fb: [155, 145, 118, 255], label: "seasoiltop.png" },
-        { layer: 1,  names: ["seasoilside.png"],                             fb: [120, 108, 86, 255],  label: "seasoilside.png" },
-        { layer: 2,  names: ["1000201365_basecolor.png", "farmlandtop.png"], fb: [102, 72, 48, 255],   label: "1000201365_basecolor.png" },
-        { layer: 3,  names: ["farmlandside.png"],                            fb: [118, 86, 58, 255],   label: "farmlandside.png" },
-        { layer: 4,  names: ["Podzoltop.png", "podzoltop.png"],              fb: [112, 82, 46, 255],   label: "Podzoltop.png" },
-        { layer: 5,  names: ["Podzolside.png", "podzolside.png"],            fb: [104, 76, 50, 255],   label: "Podzolside.png" },
-        { layer: 6,  names: ["1000200237_basecolor.png"],                    fb: [74, 134, 46, 255],   label: "1000200237_basecolor.png" },
-        { layer: 7,  names: ["1000200237_normal.png"],                       fb: [128, 128, 255, 255], label: "1000200237_normal.png" },
-        { layer: 9,  names: ["1000200235_basecolor.png"],                    fb: [96, 118, 64, 255],   label: "1000200235_basecolor.png" },
-        { layer: 12, names: ["bottomgrass.png"],                             fb: [110, 82, 56, 255],   label: "bottomgrass.png" }
-    ];
-
-    totalFiles += baseDefs.length;
-    const baseBitmaps = await mapWithConcurrency(baseDefs, 4, (d) =>
-        fetchBitmapFromGroup(d.names, BLOCK_PREFIXES, false, d.label)
-    );
-
-    const farmLum = new Uint8Array(pixelCount);
-    farmLum.fill(80);
-    let baseOk = 0;
-
-    for (let idx = 0; idx < baseDefs.length; idx++) {
-        const def = baseDefs[idx];
-        const bmp = baseBitmaps[idx];
-        if (bmp) {
-            baseOk++;
+    async function loadLayer(layer, names, fb, label, preloaded = null) {
+        totalFiles++;
+        setStatus(`Loading ${label}...`);
+        const r = preloaded || await fetchImageCandidates(bUrls(names), 4500);
+        workCtx.clearRect(0, 0, texSize, texSize);
+        if (r.ok && r.img) {
             loadedFiles++;
-            workCtx.clearRect(0, 0, texSize, texSize);
-            workCtx.drawImage(bmp, 0, 0, texSize, texSize);
-            if (def.layer === 2) {
-                const fd = workCtx.getImageData(0, 0, texSize, texSize).data;
-                for (let i = 0; i < pixelCount; i++) {
-                    farmLum[i] = Math.round(fd[i * 4] * 0.3 + fd[i * 4 + 1] * 0.59 + fd[i * 4 + 2] * 0.11);
-                }
-            }
-            uploadMipmapped(def.layer);
-            if (def.layer === 7) uploadMipmapped(10);
-            bmp.close();
+            workCtx.drawImage(r.img, 0, 0, texSize, texSize);
+            closeSource(r.img);
+            logLoad(`Loaded ${label}`, "ok");
         } else {
-            logLoad("Missing texture (fallback): " + def.label, "warn");
-            uploadSolidFallback(def.layer, def.fb);
-            if (def.layer === 7) uploadSolidFallback(10, def.fb);
+            workCtx.fillStyle = `rgba(${fb[0]},${fb[1]},${fb[2]},${fb[3] / 255})`;
+            workCtx.fillRect(0, 0, texSize, texSize);
+            logLoad(`Fallback ${label} (${r.reason})`, "warn");
         }
+        uploadMipmapped(layer, true);
+        await yieldFrame();
+        return Boolean(r.ok);
     }
-    logLoad("Base block textures uploaded (" + baseOk + "/" + baseDefs.length + ")", baseOk > 0 ? "ok" : "warn");
-    await nextFrameYield();
 
-    // 2. Grass PBR maps (4 concurrent workers)
-    setStatus("Loading Grass PBR maps...");
-    totalFiles += 5;
-    const grassNames = [
-        "1000200237_ao.png",
-        "1000200237_roughness.png",
-        "1000200237_metallic.png",
-        "1000200237_height.png",
-        "1000200237_bump.png"
-    ];
-    const grassBmps = await mapWithConcurrency(grassNames, 4, (n) =>
-        fetchBitmapFromGroup([n], BLOCK_PREFIXES, false, n)
-    );
-    const [gAo, gR, gM, gH, gB] = grassBmps.map(bitmapToGray);
-    const grassOk = [gAo, gR, gM, gH, gB].filter(Boolean).length;
-    loadedFiles += grassOk;
+    // 0, 1: Sea soil
+    await loadLayer(0, ["seasoiltop.png"], [155, 145, 118, 255], "seasoiltop.png", probeRes);
+    await loadLayer(1, ["seasoilside.png"], [120, 108, 86, 255], "seasoilside.png");
+
+    // 2: Farmland basecolor
+    totalFiles++;
+    setStatus("Loading farmland basecolor...");
+    const fabRes = await fetchImageCandidates(bUrls(["1000201365_basecolor.png", "farmlandtop.png"]), 4500);
+    workCtx.clearRect(0, 0, texSize, texSize);
+    if (fabRes.ok && fabRes.img) {
+        loadedFiles++;
+        workCtx.drawImage(fabRes.img, 0, 0, texSize, texSize);
+        closeSource(fabRes.img);
+        logLoad(`Loaded ${fabRes.url.split("/").pop()}`, "ok");
+    } else {
+        workCtx.fillStyle = "rgb(102,72,48)";
+        workCtx.fillRect(0, 0, texSize, texSize);
+        logLoad(`Fallback farmland basecolor (${fabRes.reason})`, "warn");
+    }
+    const farmLum = new Uint8Array(pixelCount);
+    const farmData = workCtx.getImageData(0, 0, texSize, texSize).data;
+    for (let i = 0; i < pixelCount; i++) {
+        farmLum[i] = Math.round(farmData[i * 4] * 0.3 + farmData[i * 4 + 1] * 0.59 + farmData[i * 4 + 2] * 0.11);
+    }
+    uploadMipmapped(2, true);
+    await yieldFrame();
+
+    // 3, 4, 5: Farmland side & Podzol
+    await loadLayer(3, ["farmlandside.png"], [118, 86, 58, 255], "farmlandside.png");
+    await loadLayer(4, ["Podzoltop.png", "podzoltop.png"], [112, 82, 46, 255], "Podzoltop.png");
+    await loadLayer(5, ["Podzolside.png", "podzolside.png"], [104, 76, 50, 255], "Podzolside.png");
+
+    // 6, 7, 10: Grass top basecolor + shared normal (fetched once, uploaded to 7 & 10)
+    await loadLayer(6, ["1000200237_basecolor.png"], [74, 134, 46, 255], "grass basecolor");
+
+    totalFiles++;
+    setStatus("Loading grass normal...");
+    const gNormRes = await fetchImageCandidates(bUrls(["1000200237_normal.png"]), 4500);
+    workCtx.clearRect(0, 0, texSize, texSize);
+    if (gNormRes.ok && gNormRes.img) {
+        loadedFiles++;
+        workCtx.drawImage(gNormRes.img, 0, 0, texSize, texSize);
+        closeSource(gNormRes.img);
+        logLoad("Loaded 1000200237_normal.png", "ok");
+    } else {
+        workCtx.fillStyle = "rgb(128,128,255)";
+        workCtx.fillRect(0, 0, texSize, texSize);
+        logLoad(`Fallback grass normal (${gNormRes.reason})`, "warn");
+    }
+    uploadMipmapped(7, true);
+    uploadMipmapped(10, true);
+    await yieldFrame();
+
+    // 8, 11: Grass packed PBR (AO, Roughness, Metallic, Height+Bump)
+    setStatus("Loading grass PBR maps...");
+    let gAo = await fetchGray(["1000200237_ao.png"]);
+    let gR  = await fetchGray(["1000200237_roughness.png"]);
+    let gM  = await fetchGray(["1000200237_metallic.png"]);
+    let gH  = await fetchGray(["1000200237_height.png"]);
+    let gB  = await fetchGray(["1000200237_bump.png"]);
 
     const pImg = workCtx.createImageData(texSize, texSize);
     const dst = pImg.data;
-    if (grassOk > 0) {
-        for (let i = 0; i < pixelCount; i++) {
-            const o = i * 4;
-            dst[o]     = gAo ? gAo[i] : 255;
-            dst[o + 1] = gR ? gR[i] : 205;
-            dst[o + 2] = gM ? gM[i] : 0;
-            dst[o + 3] = gH && gB ? Math.round(gH[i] * 0.65 + gB[i] * 0.35) : gH ? gH[i] : gB ? gB[i] : 128;
-        }
-        workCtx.putImageData(pImg, 0, 0);
-        uploadMipmapped(8);
-        uploadMipmapped(11);
-    } else {
-        uploadSolidFallback(8, [255, 205, 0, 128]);
-        uploadSolidFallback(11, [255, 205, 0, 128]);
+    for (let i = 0; i < pixelCount; i++) {
+        const o = i * 4;
+        dst[o]     = gAo ? gAo[i] : 255;
+        dst[o + 1] = gR ? gR[i] : 205;
+        dst[o + 2] = gM ? gM[i] : 0;
+        dst[o + 3] = gH && gB ? Math.round(gH[i] * 0.65 + gB[i] * 0.35) : gH ? gH[i] : gB ? gB[i] : 128;
     }
-    logLoad("Grass PBR maps loaded: " + grassOk + "/5", grassOk > 0 ? "ok" : "warn");
-    await nextFrameYield();
+    workCtx.putImageData(pImg, 0, 0);
+    uploadMipmapped(8, true);
+    uploadMipmapped(11, true);
+    gAo = gR = gM = gH = gB = null;
+    await yieldFrame();
 
-    // 3. Farmland Normal & Packed PBR (4 concurrent workers)
-    setStatus("Loading Farmland PBR maps...");
-    totalFiles += 6;
-    const farmNames = [
-        "1000201365_normal.png",
-        "1000201365_ao.png",
-        "1000201365_roughness.png",
-        "1000201365_metallic.png",
-        "1000201365_height.png",
-        "1000201365_bump.png"
-    ];
-    const [fNormBmp, ...farmPbrBmps] = await mapWithConcurrency(farmNames, 4, (n) =>
-        fetchBitmapFromGroup([n], BLOCK_PREFIXES, false, n)
-    );
-    if (fNormBmp) {
+    // 9, 12: Grass side & bottom
+    await loadLayer(9, ["1000200235_basecolor.png"], [96, 118, 64, 255], "grass side");
+    await loadLayer(12, ["bottomgrass.png"], [110, 82, 56, 255], "bottomgrass.png");
+
+    // 31, 32: Farmland Normal & Packed PBR
+    await loadLayer(31, ["1000201365_normal.png"], [128, 128, 255, 255], "farmland normal");
+
+    setStatus("Loading farmland PBR maps...");
+    let fAo = await fetchGray(["1000201365_ao.png"]);
+    let fR  = await fetchGray(["1000201365_roughness.png"]);
+    let fM  = await fetchGray(["1000201365_metallic.png"]);
+    let fH  = await fetchGray(["1000201365_height.png"]);
+    let fB  = await fetchGray(["1000201365_bump.png"]);
+
+    const rawH = new Float32Array(pixelCount);
+    for (let i = 0; i < pixelCount; i++) rawH[i] = fH ? fH[i] : fB ? fB[i] : farmLum[i];
+    const smH = smoothHeightField(rawH, texSize, texSize >= 1024 ? 4 : 2);
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < pixelCount; i++) hist[Math.max(0, Math.min(255, Math.round(smH[i])))]++;
+
+    let aL = 0, pL = 0;
+    for (let b = 0; b < 256; b++) {
+        aL += hist[b];
+        if (aL >= pixelCount * 0.02) { pL = b; break; }
+    }
+    let aH = 0, pH = 255;
+    for (let b = 0; b < 256; b++) {
+        aH += hist[b];
+        if (aH >= pixelCount * 0.98) { pH = b; break; }
+    }
+    const sp = Math.max(12, pH - pL);
+
+    for (let i = 0; i < pixelCount; i++) {
+        const o = i * 4;
+        const nH = Math.max(0, Math.min(255, Math.round(((smH[i] - pL) / sp) * 255)));
+        let ao = fAo ? fAo[i] : Math.round(145 + nH * 0.43);
+        if (fB) ao = Math.round(ao * (0.82 + (fB[i] / 255) * 0.18));
+        dst[o]     = Math.max(0, Math.min(255, ao));
+        dst[o + 1] = fR ? fR[i] : 215;
+        dst[o + 2] = fM ? fM[i] : 0;
+        dst[o + 3] = nH;
+    }
+    workCtx.putImageData(pImg, 0, 0);
+    uploadMipmapped(32, true);
+    fAo = fR = fM = fH = fB = null;
+    await yieldFrame();
+
+    // 13..30: Steve skin ONLY (steve.png, no PBR maps)
+    totalFiles++;
+    setStatus("Loading steve.png...");
+    const steveRes = await fetchImageCandidates([
+        "./assets/textures/entity/steve/steve.png",
+        "./steve.png"
+    ], 4500);
+    const sImg = steveRes.ok ? steveRes.img : null;
+    if (sImg) {
         loadedFiles++;
-        workCtx.clearRect(0, 0, texSize, texSize);
-        workCtx.drawImage(fNormBmp, 0, 0, texSize, texSize);
-        uploadMipmapped(31);
-        fNormBmp.close();
+        logLoad(`Loaded ${steveRes.url} (${sImg.width}x${sImg.height})`, "ok");
     } else {
-        uploadSolidFallback(31, [128, 128, 255, 255]);
+        logLoad(`Fallback steve.png (${steveRes.reason})`, "warn");
     }
 
-    const [fAo, fR, fM, fH, fB] = farmPbrBmps.map(bitmapToGray);
-    const farmPbrOk = [fAo, fR, fM, fH, fB].filter(Boolean).length;
-    loadedFiles += farmPbrOk;
-
-    if (farmPbrOk > 0 || baseBitmaps[2]) {
-        const rawH = new Float32Array(pixelCount);
-        for (let i = 0; i < pixelCount; i++) rawH[i] = fH ? fH[i] : fB ? fB[i] : farmLum[i];
-        const smH = smoothHeightField(rawH, texSize, texSize >= 1024 ? 4 : 2);
-        const hist = new Uint32Array(256);
-        for (let i = 0; i < pixelCount; i++) hist[Math.max(0, Math.min(255, Math.round(smH[i])))]++;
-
-        let aL = 0, pL = 0;
-        for (let b = 0; b < 256; b++) { aL += hist[b]; if (aL >= pixelCount * 0.02) { pL = b; break; } }
-        let aH = 0, pH = 255;
-        for (let b = 0; b < 256; b++) { aH += hist[b]; if (aH >= pixelCount * 0.98) { pH = b; break; } }
-        const sp = Math.max(12, pH - pL);
-
-        for (let i = 0; i < pixelCount; i++) {
-            const o = i * 4;
-            const nH = Math.max(0, Math.min(255, Math.round(((smH[i] - pL) / sp) * 255)));
-            let ao = fAo ? fAo[i] : Math.round(145 + nH * 0.43);
-            if (fB) ao = Math.round(ao * (0.82 + (fB[i] / 255) * 0.18));
-            dst[o]     = Math.max(0, Math.min(255, ao));
-            dst[o + 1] = fR ? fR[i] : 215;
-            dst[o + 2] = fM ? fM[i] : 0;
-            dst[o + 3] = nH;
-        }
-        workCtx.putImageData(pImg, 0, 0);
-        uploadMipmapped(32);
-    } else {
-        uploadSolidFallback(32, [200, 215, 0, 128]);
-    }
-    logLoad("Farmland PBR maps loaded: " + ((fNormBmp ? 1 : 0) + farmPbrOk) + "/6", (fNormBmp || farmPbrOk > 0) ? "ok" : "warn");
-    await nextFrameYield();
-
-    // 4. Steve PBR atlas set (4 concurrent workers)
-    setStatus("Loading Steve 1000217732 PBR...");
-    totalFiles += 7;
-    const steveNames = [
-        "1000217732_basecolor.png",
-        "1000217732_normal.png",
-        "1000217732_ao.png",
-        "1000217732_roughness.png",
-        "1000217732_metallic.png",
-        "1000217732_height.png",
-        "1000217732_bump.png"
-    ];
-    const [sBase, sNorm, ...steveGrayBmps] = await mapWithConcurrency(steveNames, 4, (n) =>
-        fetchBitmapFromGroup([n], STEVE_PREFIXES, true, n)
-    );
-    const [sAo, sR, sM, sH, sB] = steveGrayBmps.map(bitmapToGray);
-    const sOk = [sBase, sNorm, sAo, sR, sM, sH, sB].filter(Boolean).length;
-    loadedFiles += sOk;
-
-    const hasStevePbr = Boolean(sAo || sR || sM || sH || sB);
-    if (hasStevePbr) {
-        for (let i = 0; i < pixelCount; i++) {
-            const o = i * 4;
-            dst[o]     = sAo ? sAo[i] : 255;
-            dst[o + 1] = sR ? sR[i] : 185;
-            dst[o + 2] = sM ? sM[i] : 0;
-            dst[o + 3] = sH && sB ? Math.round(sH[i] * 0.65 + sB[i] * 0.35) : sH ? sH[i] : sB ? sB[i] : 128;
-        }
-    }
+    // Standard Minecraft 64x64 / 64x32 UV crops (scaled automatically for HD skins)
+    const sw = sImg ? sImg.width : 64;
+    const sh = sImg ? sImg.height : 64;
+    const ux = sw / 64;
+    const uy = sh / (sh * 2 === sw ? 32 : 64);
 
     const steveSlots = [
-        { a: 13, n: 14, p: 15, fb: drawFallbackSteveFace },
-        { a: 16, n: 17, p: 18, fb: drawFallbackSteveSide },
-        { a: 19, n: 20, p: 21, fb: drawFallbackSteveTop },
-        { a: 22, n: 23, p: 24, fb: drawFallbackSteveBody },
-        { a: 25, n: 26, p: 27, fb: drawFallbackSteveBodyBack },
-        { a: 28, n: 29, p: 30, fb: drawFallbackSteveBodyBack }
+        { a: 13, n: 14, p: 15, rect: [8, 8, 8, 8],   fb: drawFallbackSteveFace },     // Head front
+        { a: 16, n: 17, p: 18, rect: [0, 8, 8, 8],   fb: drawFallbackSteveSide },     // Head side
+        { a: 19, n: 20, p: 21, rect: [8, 0, 8, 8],   fb: drawFallbackSteveTop },      // Head top
+        { a: 22, n: 23, p: 24, rect: [20, 20, 8, 12], fb: drawFallbackSteveBody },    // Body front
+        { a: 25, n: 26, p: 27, rect: [32, 20, 8, 12], fb: drawFallbackSteveBodyBack },// Body back
+        { a: 28, n: 29, p: 30, rect: [16, 20, 4, 12], fb: drawFallbackSteveBodyBack } // Body side
     ];
 
     for (const slot of steveSlots) {
         workCtx.clearRect(0, 0, texSize, texSize);
-        if (sBase) workCtx.drawImage(sBase, 0, 0, texSize, texSize);
-        else slot.fb(workCtx, texSize);
-        uploadMipmapped(slot.a);
-
-        if (sNorm) {
-            workCtx.clearRect(0, 0, texSize, texSize);
-            workCtx.drawImage(sNorm, 0, 0, texSize, texSize);
-            uploadMipmapped(slot.n);
+        if (sImg) {
+            const [rx, ry, rw, rh] = slot.rect;
+            workCtx.imageSmoothingEnabled = false;
+            workCtx.drawImage(sImg, rx * ux, ry * uy, rw * ux, rh * uy, 0, 0, texSize, texSize);
         } else {
-            uploadSolidFallback(slot.n, [128, 128, 255, 255]);
+            slot.fb(workCtx, texSize);
         }
-
-        if (hasStevePbr) {
-            workCtx.putImageData(pImg, 0, 0);
-            uploadMipmapped(slot.p);
-        } else {
-            uploadSolidFallback(slot.p, [255, 185, 0, 128]);
-        }
+        uploadMipmapped(slot.a, false);
     }
+    closeSource(sImg);
 
-    if (sBase) sBase.close();
-    if (sNorm) sNorm.close();
-    logLoad("Steve PBR loaded: " + sOk + "/7", sOk > 0 ? "ok" : "warn");
+    // Fill Steve normal & PBR slots with clean neutral values (no Steve PBR maps)
+    workCtx.fillStyle = "rgb(128,128,255)";
+    workCtx.fillRect(0, 0, texSize, texSize);
+    for (const slot of steveSlots) uploadMipmapped(slot.n, true);
+
+    workCtx.fillStyle = "rgba(255,210,0,0.5)";
+    workCtx.fillRect(0, 0, texSize, texSize);
+    for (const slot of steveSlots) uploadMipmapped(slot.p, true);
 
     workCanvas.width = 1;
     workCanvas.height = 1;
