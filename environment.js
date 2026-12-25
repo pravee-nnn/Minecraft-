@@ -1,4 +1,5 @@
-// environment.js — Photorealistic sky dome, volumetric cumulonimbus clouds, dendritic lightning, rain streaks & storm state
+// @ts-nocheck
+// environment.js - Realistic layered cumulus/storm clouds, dendritic lightning roots, near/far thunder & rain streaks
 
 export const ENVIRONMENT_WGSL_CODE = /* wgsl */ `
 fn evalFogColor(rd: vec3<f32>) -> vec3<f32> {
@@ -15,9 +16,9 @@ fn evalFogColor(rd: vec3<f32>) -> vec3<f32> {
     clearCol = mix(clearCol, clearZen, pow(max(elev, 0.0001), 1.25));
 
     let overcastMix = max(storm, rain * 0.85);
-    let stormHor = vec3<f32>(0.48, 0.54, 0.62);
-    let stormMid = vec3<f32>(0.28, 0.34, 0.43);
-    let stormZen = vec3<f32>(0.15, 0.19, 0.27);
+    let stormHor = vec3<f32>(0.42, 0.48, 0.56);
+    let stormMid = vec3<f32>(0.24, 0.30, 0.39);
+    let stormZen = vec3<f32>(0.12, 0.16, 0.24);
     var stormCol = mix(stormHor, stormMid, pow(max(elev, 0.0001), 0.44));
     stormCol = mix(stormCol, stormZen, pow(max(elev, 0.0001), 1.28));
 
@@ -30,10 +31,11 @@ fn evalFogColor(rd: vec3<f32>) -> vec3<f32> {
         c = c + vec3<f32>(0.40, 0.27, 0.14) * sd4 * (1.0 - elev * 0.45) * sv
               + vec3<f32>(0.98, 0.92, 0.82) * pow(max(sd, 0.0001), 44.0) * 0.62 * sv;
     } else if (overcastMix > 0.2) {
-        c = c + vec3<f32>(0.11, 0.12, 0.15) * pow(max(sd, 0.0001), 5.0) * overcastMix;
+        c = c + vec3<f32>(0.10, 0.11, 0.14) * pow(max(sd, 0.0001), 5.0) * overcastMix;
     }
 
-    return c + vec3<f32>(0.26, 0.29, 0.42) * flash * 0.85;
+    // Keep sky dark enough during flashes so lightning roots stand out clearly
+    return c + vec3<f32>(0.20, 0.24, 0.38) * flash * 0.28;
 }
 
 fn evalReflectSky(rd: vec3<f32>) -> vec3<f32> {
@@ -57,7 +59,7 @@ fn evalReflectSky(rd: vec3<f32>) -> vec3<f32> {
     let clearCl = mix(vec3<f32>(0.64, 0.74, 0.88), vec3<f32>(1.28, 1.25, 1.20), smoothstep(0.28, 0.85, billow * 0.7 + n3 * 0.3));
     let silverRim = smoothstep(0.24, 0.66, 1.0 - n1 * 0.62 + billow * 0.38);
     let stormCl = mix(vec3<f32>(0.18, 0.22, 0.29), vec3<f32>(0.68, 0.74, 0.84), silverRim)
-                + vec3<f32>(0.56, 0.58, 0.82) * flash * smoothstep(0.22, 0.84, billow);
+                + vec3<f32>(0.42, 0.48, 0.78) * flash * 0.65 * smoothstep(0.22, 0.84, billow);
 
     var refl = mix(c, mix(clearCl, stormCl, storm), cov * mix(0.88, 0.92, storm));
 
@@ -65,7 +67,7 @@ fn evalReflectSky(rd: vec3<f32>) -> vec3<f32> {
         let bAz = u.boltData.x;
         let bDir = vec3<f32>(-sin(bAz), 0.25, -cos(bAz));
         let bDot = max(dot(normalize(rd), normalize(bDir)), 0.0);
-        refl = refl + vec3<f32>(0.80, 0.84, 1.18) * pow(max(bDot, 0.0001), 24.0) * u.weather.w * 0.62;
+        refl = refl + vec3<f32>(0.68, 0.76, 1.18) * pow(max(bDot, 0.0001), 24.0) * u.weather.w * 0.62;
     }
     return refl;
 }
@@ -109,54 +111,54 @@ fn evalBoltCore(rd: vec3<f32>) -> vec4<f32> {
     let topX = mainBoltX(0.64, seed);
     let ncMain = exp(-length(vec2<f32>((bx - topX) * 0.62, (by - 0.56) * 0.98)) * 1.85);
     let ncSide = exp(-length(vec2<f32>((bx - topX - 0.28 * sin(seed * 1.7)) * 0.88, (by - 0.45) * 1.25)) * 2.35) * 0.55;
-    let nc = clamp(ncMain + ncSide, 0.0, 1.35);
+    let nc = clamp(ncMain + ncSide, 0.0, 1.25);
 
     var e = 0.0;
     if (bb >= 0.004 && by >= yBot && by <= yTop) {
         let d = abs(bx - mainBoltX(by, seed));
-        let core = exp(-d * 560.0) * 16.0;
-        let corona = exp(-d * 94.0) * 2.35;
-        let aura = exp(-d * 18.0) * 0.48;
+        let core = exp(-d * 580.0) * 16.5;
+        let corona = exp(-d * 96.0) * 2.45;
+        let aura = exp(-d * 20.0) * 0.45;
         let cloudExitFade = 1.0 - smoothstep(yTop - 0.16, yTop, by);
         let bead = 0.84 + 0.30 * sin(by * 64.0 + seed * 11.0);
         e = e + (core + corona + aura) * cloudExitFade * bead;
 
         if (leaderProgress > 0.92 && by < 0.09) {
             let gD = length(vec2<f32>(bx - mainBoltX(0.0, seed), by * 2.0));
-            e = e + exp(-gD * 12.0) * 3.2 * smoothstep(0.92, 1.0, leaderProgress);
+            e = e + exp(-gD * 12.0) * 3.0 * smoothstep(0.92, 1.0, leaderProgress);
         }
     }
 
     if (bb >= 0.004) {
-        for (var b = 0; b < 7; b++) {
+        for (var b = 0; b < 8; b++) {
             let fb = f32(b);
-            let yS = 0.78 - fb * 0.105 + (hash11(seed * 5.1 + fb * 7.3) - 0.5) * 0.045;
+            let yS = 0.80 - fb * 0.095 + (hash11(seed * 5.1 + fb * 7.3) - 0.5) * 0.045;
             let sgn = select(-1.0, 1.0, hash11(seed * 9.7 + fb * 13.1) > 0.48);
-            let bL = 0.16 + hash11(seed * 3.3 + fb * 17.9) * 0.28;
+            let bL = 0.18 + hash11(seed * 3.3 + fb * 17.9) * 0.30;
             if (by < yS && by > max(yBot, yS - bL)) {
                 let dy = yS - by;
                 let fr = dy / bL;
-                let k = (jag1D(dy * 20.0, seed * 23.0 + fb * 37.0) * 0.044
-                      + jag1D(dy * 50.0, seed * 61.0 + fb * 19.0) * 0.016)
+                let k = (jag1D(dy * 20.0, seed * 23.0 + fb * 37.0) * 0.046
+                      + jag1D(dy * 50.0, seed * 61.0 + fb * 19.0) * 0.017)
                       * smoothstep(0.0, 0.025, dy);
-                let brX = mainBoltX(yS, seed) + sgn * dy * (0.50 + fb * 0.11) + k;
+                let brX = mainBoltX(yS, seed) + sgn * dy * (0.48 + fb * 0.10) + k;
                 let d = abs(bx - brX);
                 let tp = (1.0 - fr) * (1.0 - fr);
-                e = e + (exp(-d * (560.0 + fr * 320.0)) * 5.6 + exp(-d * 98.0) * 0.85) * tp;
+                e = e + (exp(-d * (540.0 + fr * 300.0)) * 6.8 + exp(-d * 94.0) * 1.1) * tp;
 
-                if (b < 3 && fr > 0.24 && fr < 0.82) {
-                    let subDy = dy - bL * 0.24;
-                    let subFr = subDy / (bL * 0.58);
-                    let subX = brX - sgn * subDy * 0.44 + jag1D(subDy * 36.0, seed * 41.0 + fb * 71.0) * 0.019;
+                if (b < 4 && fr > 0.22 && fr < 0.84) {
+                    let subDy = dy - bL * 0.22;
+                    let subFr = subDy / (bL * 0.62);
+                    let subX = brX - sgn * subDy * 0.44 + jag1D(subDy * 36.0, seed * 41.0 + fb * 71.0) * 0.020;
                     let sd = abs(bx - subX);
-                    e = e + exp(-sd * (720.0 + subFr * 260.0)) * 2.4 * (1.0 - subFr) * (1.0 - subFr);
+                    e = e + exp(-sd * (700.0 + subFr * 250.0)) * 3.1 * (1.0 - subFr) * (1.0 - subFr);
                 }
             }
         }
     }
 
-    let boltCol = mix(vec3<f32>(0.62, 0.70, 1.0), vec3<f32>(1.0, 0.99, 1.0), clamp(e * 0.22, 0.0, 1.0));
-    return vec4<f32>(boltCol * e * bb, nc);
+    let boltCol = mix(vec3<f32>(0.42, 0.56, 1.0), vec3<f32>(0.98, 0.97, 1.0), clamp(e * 0.16, 0.0, 1.0));
+    return vec4<f32>(boltCol * e * bb * 1.35, nc);
 }
 
 fn billowOctave(p: vec2<f32>) -> f32 {
@@ -167,9 +169,9 @@ fn cloudDensity3D(p: vec3<f32>, storm: f32) -> f32 {
     let h = p.y;
     if (h <= 0.0 || h >= 1.0) { return 0.0; }
 
-    let baseCut = smoothstep(0.0, 0.11, h);
-    let topTaper = 1.0 - smoothstep(0.28, 1.0, h);
-    let anvilSpread = smoothstep(0.58, 0.86, h) * (1.0 - smoothstep(0.86, 1.0, h)) * 0.20 * storm;
+    let baseCut = smoothstep(0.0, 0.10, h);
+    let topTaper = 1.0 - smoothstep(0.26, 1.0, h);
+    let anvilSpread = smoothstep(0.58, 0.86, h) * (1.0 - smoothstep(0.86, 1.0, h)) * 0.22 * storm;
     let hs = baseCut * topTaper + anvilSpread;
 
     let dr = vec2<f32>(u.time * 0.011, u.time * 0.004);
@@ -178,13 +180,15 @@ fn cloudDensity3D(p: vec3<f32>, storm: f32) -> f32 {
 
     if (bm + hs * 0.28 < mix(0.32, 0.13, storm)) { return 0.0; }
 
-    let q1 = p.xz * 1.22 + dr * 1.35 + vec2<f32>(h * 0.32, -h * 0.22);
-    let q2 = rot2(q1 * 2.24, 0.56) + vec2<f32>(7.1, 2.9);
-    let q3 = rot2(q2 * 2.18, -0.49) + vec2<f32>(1.7, 9.3);
-    let det = billowOctave(q1) * 0.52 + billowOctave(q2) * 0.32 + billowOctave(q3) * 0.16;
+    let q1 = p.xz * 1.15 + dr * 1.35 + vec2<f32>(h * 0.30, -h * 0.20);
+    let q2 = rot2(q1 * 2.15, 0.58) + vec2<f32>(7.1, 2.9);
+    let q3 = rot2(q2 * 2.25, -0.51) + vec2<f32>(1.7, 9.3);
+    let q4 = rot2(q3 * 2.10, 0.44) + vec2<f32>(-4.3, 5.2);
+    let det = billowOctave(q1) * 0.46 + billowOctave(q2) * 0.29 + billowOctave(q3) * 0.16 + billowOctave(q4) * 0.09;
 
-    let raw = bm * 0.62 + det * 0.52 - 0.15 * h + hs * 0.22;
-    return smoothstep(mix(0.58, 0.34, storm), mix(0.86, 0.64, storm), raw) * mix(1.25, 2.15, storm);
+    // Flat cumulus base + cauliflower tops
+    let raw = bm * 0.58 + det * 0.56 - 0.18 * h + hs * 0.26;
+    return smoothstep(mix(0.56, 0.32, storm), mix(0.84, 0.62, storm), raw) * mix(1.35, 2.35, storm);
 }
 
 fn hgPhase(ct: f32, g: f32) -> f32 {
@@ -222,7 +226,7 @@ fn renderSkyVolumetric(rd: vec3<f32>) -> vec3<f32> {
     let sp = mix(hgPhase(sd, 0.72), hgPhase(sd, -0.25), 0.28) * 5.0 + 0.65;
     let sunLight = mix(vec3<f32>(1.48, 1.36, 1.20), vec3<f32>(0.78, 0.82, 0.92), storm);
     let ambTop = mix(vec3<f32>(0.56, 0.72, 0.96), vec3<f32>(0.70, 0.76, 0.88), storm);
-    let ambBot = mix(vec3<f32>(0.34, 0.43, 0.58), vec3<f32>(0.18, 0.22, 0.30), storm);
+    let ambBot = mix(vec3<f32>(0.34, 0.43, 0.58), vec3<f32>(0.16, 0.20, 0.28), storm);
     let hzTint = evalFogColor(vec3<f32>(rd.x, 0.02, rd.z));
 
     let segLen = 1.95 * invSteps;
@@ -255,8 +259,8 @@ fn renderSkyVolumetric(rd: vec3<f32>) -> vec3<f32> {
 
             if (flash > 0.002 && bCh > 0.01) {
                 let innerGlow = exp(-dens * 0.90) * (0.42 + 0.65 * exp(-pow((fr - 0.50) * 2.4, 2.0)));
-                let sheetCol = mix(vec3<f32>(0.68, 0.74, 1.0), vec3<f32>(1.0, 0.98, 1.0), clamp(bCh, 0.0, 1.0));
-                sL = sL + sheetCol * bCh * flash * (0.48 + 1.75 * innerGlow) * 3.0;
+                let sheetCol = mix(vec3<f32>(0.55, 0.65, 1.0), vec3<f32>(0.96, 0.96, 1.0), clamp(bCh, 0.0, 1.0));
+                sL = sL + sheetCol * bCh * flash * (0.35 + 1.35 * innerGlow) * 2.2;
             }
 
             let sa = 1.0 - exp(-dens * segLen * 2.75);
@@ -268,7 +272,7 @@ fn renderSkyVolumetric(rd: vec3<f32>) -> vec3<f32> {
     if (!ins) { acc = acc + bRGB * tr; }
 
     let cloudOut = mix(hzTint, acc + sky * tr, smoothstep(0.012, 0.19, rd.y));
-    let sheetSkyLift = vec3<f32>(0.18, 0.20, 0.29) * flash * (0.30 + 0.55 * elev);
+    let sheetSkyLift = vec3<f32>(0.12, 0.15, 0.24) * flash * (0.20 + 0.35 * elev);
     return cloudOut + sheetSkyLift;
 }
 
@@ -327,47 +331,48 @@ export function createEnvironmentSystem({ stormAudio, WATER_Y, thunderBtn }) {
     let boltStartTime = -100;
     let boltAzimuth = 1.55;
     let boltSeed = 1;
-    let boltIsSheet = false;
+    let boltDistNorm = 0.5;
     let nextStrikeAt = -1;
     let firstStormBolt = true;
 
-    function evalLightningEnvelope(age, isSheet) {
+    function evalLightningEnvelope(age) {
         if (age < 0 || age > 0.95) return { bolt: 0, flash: 0 };
-
-        if (isSheet) {
-            const pulse1 = Math.exp(-Math.pow((age - 0.09) / 0.12, 2.0)) * 0.90;
-            const pulse2 = Math.exp(-Math.pow((age - 0.34) / 0.16, 2.0)) * 0.62;
-            return { bolt: 0, flash: Math.min(1.2, pulse1 + pulse2) };
-        }
 
         let b = 0;
         if (age < 0.045) {
             b = (age / 0.045) * 0.35;
         } else if (age < 0.14) {
-            b = Math.exp(-(age - 0.045) * 23) * 1.65;
+            b = Math.exp(-(age - 0.045) * 23) * 1.75;
         }
         const r1 = age - 0.155;
-        if (r1 >= 0 && r1 < 0.12) b = Math.max(b, Math.exp(-r1 * 26) * 1.25);
+        if (r1 >= 0 && r1 < 0.12) b = Math.max(b, Math.exp(-r1 * 26) * 1.35);
         const r2 = age - 0.29;
-        if (r2 >= 0 && r2 < 0.15) b = Math.max(b, Math.exp(-r2 * 21) * 0.88);
+        if (r2 >= 0 && r2 < 0.15) b = Math.max(b, Math.exp(-r2 * 21) * 0.95);
         const r3 = age - 0.45;
-        if (r3 >= 0 && r3 < 0.14) b = Math.max(b, Math.exp(-r3 * 24) * 0.52);
+        if (r3 >= 0 && r3 < 0.14) b = Math.max(b, Math.exp(-r3 * 24) * 0.55);
 
-        const afterGlow = Math.exp(-Math.max(0, age - 0.045) * 4.1) * 0.62;
-        return { bolt: b, flash: Math.min(1.6, b * 0.86 + afterGlow) };
+        const distAtten = 1.0 - boltDistNorm * 0.48;
+        const afterGlow = Math.exp(-Math.max(0, age - 0.045) * 4.5) * 0.42;
+        return {
+            bolt: b * distAtten,
+            flash: Math.min(1.15, (b * 0.52 + afterGlow) * distAtten)
+        };
     }
 
     function spawnStormLightning(front, currentTime, cam, py) {
-        const off = (Math.random() - 0.5) * (front ? 0.55 : 2.2);
+        const off = (Math.random() - 0.5) * (front ? 0.55 : 2.1);
         boltAzimuth = cam.lookYaw + off;
         boltSeed = Math.random() * 999 + 1;
         boltStartTime = currentTime;
-        boltIsSheet = !front && Math.random() < 0.26;
-        const distM = boltIsSheet ? (140 + Math.random() * 210) : (48 + Math.random() * 240);
+
+        const isNear = front || Math.random() < 0.42;
+        const distM = isNear ? (35 + Math.random() * 55) : (145 + Math.random() * 195);
+        boltDistNorm = Math.max(0, Math.min(1, (distM - 35) / 305));
+
         const under = (py + 1.55) < WATER_Y || cam.y < WATER_Y;
         stormAudio?.playThunderPhysics(distM, Math.sin(off) * 0.85, under);
 
-        if (thunderBtn && !boltIsSheet) {
+        if (thunderBtn) {
             thunderBtn.classList.add("strike");
             setTimeout(() => thunderBtn.classList.remove("strike"), 280);
         }
@@ -401,12 +406,12 @@ export function createEnvironmentSystem({ stormAudio, WATER_Y, thunderBtn }) {
         if (thunderStormEnabled && nextStrikeAt > 0 && currentTime >= nextStrikeAt) {
             spawnStormLightning(firstStormBolt, currentTime, cam, py);
             firstStormBolt = false;
-            nextStrikeAt = currentTime + 3.8 + Math.random() * 5.2;
+            nextStrikeAt = currentTime + 3.6 + Math.random() * 5.0;
         }
         if (!thunderStormEnabled) firstStormBolt = true;
 
         const boltAge = currentTime - boltStartTime;
-        const lEnv = evalLightningEnvelope(boltAge, boltIsSheet);
+        const lEnv = evalLightningEnvelope(boltAge);
 
         return {
             rainEnabled,
@@ -426,14 +431,14 @@ export function createEnvironmentSystem({ stormAudio, WATER_Y, thunderBtn }) {
 
     function getStatusText(boatInfo) {
         if (boatInfo.inBoat) {
-            return `Rowing Boat | Speed: ${(Math.abs(boatInfo.speed) * 1.4).toFixed(1)} m/s`;
+            return "Rowing Boat | Speed: " + (Math.abs(boatInfo.speed) * 1.4).toFixed(1) + " m/s";
         }
         if (rainEnabled || thunderStormEnabled) {
             const label = rainEnabled && thunderStormEnabled ? "Thunderstorm" : rainEnabled ? "Rain" : "Thunder";
-            return `${label} | Water: ${Math.round(unifiedFill * 100)}%`;
+            return label + " | Water: " + Math.round(unifiedFill * 100) + "%";
         }
         if (unifiedFill > 0.02) {
-            return `Draining: ${Math.round(unifiedFill * 100)}%`;
+            return "Draining: " + Math.round(unifiedFill * 100) + "%";
         }
         return "Weather: Clear Cumulus";
     }
