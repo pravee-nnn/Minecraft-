@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js — 2048x2048 steve.png + webgpu_mesh_v1 (steve_mesh.json) rasterizer, physics & zero-lag water SFX
+// assets/models/entity/steve/steve.js — 2048x2048 steve.png + webgpu_mesh_v1 rasterizer, physics & zero-lag water SFX
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -72,19 +72,19 @@ fn traceSteve(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> SteveHit {
         best.normal = rotY(rotZ(rotX(rotX(rotY(rotX(ln, hPitch), hYaw), bLean), bPitch), bRoll), bodyYaw);
         if (ln.z < -0.5) {
             best.matId = 1u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.002, 0.998), clamp((0.44 - hp.y) / 0.44, 0.002, 0.998));
             best.color = skin;
         } else if (ln.x < -0.5) {
             best.matId = 2u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.002, 0.998), clamp((0.44 - hp.y) / 0.44, 0.002, 0.998));
             best.color = skin;
         } else if (ln.x > 0.5) {
             best.matId = 3u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.0, 1.0), clamp((0.44 - hp.y) / 0.44, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.22 - hp.z) / 0.44, 0.002, 0.998), clamp((0.44 - hp.y) / 0.44, 0.002, 0.998));
             best.color = skin;
         } else if (ln.y > 0.5) {
             best.matId = 4u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((0.22 - hp.z) / 0.44, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.002, 0.998), clamp((0.22 - hp.z) / 0.44, 0.002, 0.998));
             best.color = hair;
         } else {
             best.matId = 0u;
@@ -101,16 +101,16 @@ fn traceSteve(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> SteveHit {
         best.normal = rotY(rotZ(rotX(rotX(ln, bLean), bPitch), bRoll), bodyYaw);
         if (ln.z < -0.5) {
             best.matId = 5u;
-            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.22 - hp.x) / 0.44, 0.002, 0.998), clamp((1.38 - hp.y) / 0.66, 0.002, 0.998));
         } else if (ln.z > 0.5) {
             best.matId = 6u;
-            best.uv = vec2<f32>(clamp((hp.x + 0.22) / 0.44, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((hp.x + 0.22) / 0.44, 0.002, 0.998), clamp((1.38 - hp.y) / 0.66, 0.002, 0.998));
         } else if (ln.x < -0.5) {
             best.matId = 7u;
-            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.002, 0.998), clamp((1.38 - hp.y) / 0.66, 0.002, 0.998));
         } else if (ln.x > 0.5) {
             best.matId = 8u;
-            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.0, 1.0), clamp((1.38 - hp.y) / 0.66, 0.0, 1.0));
+            best.uv = vec2<f32>(clamp((0.12 - hp.z) / 0.24, 0.002, 0.998), clamp((1.38 - hp.y) / 0.66, 0.002, 0.998));
         } else {
             best.matId = 0u;
         }
@@ -173,7 +173,8 @@ fn shadeSteve(sh: SteveHit, rd: vec3<f32>) -> vec3<f32> {
         else if (sh.matId == 5u) { aL = 22; }
         else if (sh.matId == 6u) { aL = 25; }
         else if (sh.matId == 7u || sh.matId == 8u) { aL = 28; }
-        let texCol = sampleTexRGBA(sh.uv, aL, sh.dist, 1.5).rgb;
+        let clampedUV = clamp(sh.uv, vec2<f32>(0.002), vec2<f32>(0.998));
+        let texCol = sampleTexRGBA(clampedUV, aL, sh.dist, 1.5).rgb;
         alb = srgbToLinear(texCol);
     }
 
@@ -221,8 +222,8 @@ struct StevePassUniforms {
     camPos: vec4<f32>,
     sunDir: vec4<f32>,
     weather: vec4<f32>,
-    waterInfo: vec4<f32>, // x=waterY, y=wetness, z=stormDark, w=underCam
-    modeInfo: vec4<f32>,  // x=renderMode, y=ambientBoost, z=pomStrength, w=keyBlack
+    waterInfo: vec4<f32>,
+    modeInfo: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sp: StevePassUniforms;
@@ -279,7 +280,6 @@ fn pomIslandUV(uv: vec2<f32>, viewTS: vec3<f32>, bounds: vec4<f32>, depthScale: 
     let layers = 8.0;
     let layerDepth = 1.0 / layers;
     var curDepth = 0.0;
-    // Scale POM step relative to the UV island span so 2048x2048 tiles never drift out of bounds
     let p = (viewTS.xy / max(viewTS.z, 0.45)) * depthScale * min(span, vec2<f32>(0.125));
     let dUV = p / layers;
 
@@ -740,7 +740,7 @@ export function createSteveSystem({
                     const bmp = await createImageBitmap(await res.blob());
                     await uploadSteveTexture(bmp, "steve.png");
                     bmp.close();
-                    window.__logLoad?.(`Loaded steve.png (${bmp.width}x${bmp.height}) from ${p}`, "ok");
+                    window.__logLoad?.(`Loaded steve.png (${bmp.width}x${bmp.height}) from${p}`, "ok");
                     return;
                 } catch {}
             }
