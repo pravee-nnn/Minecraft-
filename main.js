@@ -1,5 +1,5 @@
 // @ts-nocheck
-// main.js — WebGPU initialization, live diagnostic logging, modular shader assembly & main game loop
+// main.js — WebGPU initialization, live diagnostic logging, steve_mesh.json + boat_mesh.json raster passes & main game loop
 
 import {
     WX, WZ, WATER_Y, MAX_RIPPLES,
@@ -206,7 +206,8 @@ ${boatWgsl}
     let solidHit = traceVoxelsPrimary(ro, rd, select(68, select(84, 100, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
-    if (u.camPos.w < 0.5 && rayNearSteve(ro, rd)) {
+    // Skip primary raytraced Steve once steve_mesh.json raster pass is active (shadows & water reflections still trace Steve)
+    if (u.camPos.w < 0.5 && u.boatState.w < 0.5 && rayNearSteve(ro, rd)) {
         steveHit = traceSteve(ro, rd);
     }
 
@@ -328,7 +329,7 @@ async function start() {
 
     const { texArray, loadedFiles, totalFiles, texSize } = texInfo;
     const texMipBias = texSize >= 1024 ? 1 : 0;
-    texStatus.textContent = `OG PBR: ${loadedFiles}/${totalFiles} (${texSize}px +mesh)`;
+    texStatus.textContent = `OG PBR: ${loadedFiles}/${totalFiles} (${texSize}px +meshes)`;
     texStatus.style.color = loadedFiles > 0 ? "#8aff81" : "#ffaa66";
     audioStatus.textContent = `SFX: ${stormAudio.rainBufs.length}r ${stormAudio.thunderBufs.length}th ${stormAudio.wanderBufs.length}w ${stormAudio.throughBufs.length}t`;
     audioStatus.style.color = (stormAudio.rainBufs.length + stormAudio.thunderBufs.length + stormAudio.wanderBufs.length) > 0 ? "#8aff81" : "#ffaa66";
@@ -415,7 +416,7 @@ async function start() {
         sharedDepthW = w;
         sharedDepthH = h;
         sharedDepthTex = device.createTexture({
-            label: "Shared Raymarch + Boat Depth",
+            label: "Shared Raymarch + Boat + Steve Depth",
             size: [w, h, 1],
             format: "depth24plus",
             usage: GPUTextureUsage.RENDER_ATTACHMENT
@@ -437,6 +438,7 @@ async function start() {
     });
 
     const steveSys = createSteveSystem({
+        device, format,
         WATER_Y, WX, WZ,
         startX: 72.2, startY: 8.5, startZ: 69.5, startYaw: 1.55,
         collidesPlayer,
@@ -529,10 +531,11 @@ async function start() {
         controls.updateBoardButton(boatInfo);
 
         const { camYaw, camPitch } = controls.getCameraAngles();
+        const viewMode = controls.getViewMode();
         const steveRes = steveSys.update(dt, currentTime, {
             boatInfo, moveX, moveY, wantJump, wantDive,
             camYaw, camPitch,
-            viewMode: controls.getViewMode(),
+            viewMode,
             lookActive: controls.isLookActive()
         });
         if (steveRes.camYawDelta !== 0) controls.addCamYaw(steveRes.camYawDelta);
@@ -550,7 +553,7 @@ async function start() {
         const preset = controls.getQualityPreset();
 
         uniforms[0] = canvas.width;  uniforms[1] = canvas.height; uniforms[2] = currentTime;    uniforms[3] = wavesEnabled ? 1 : 0;
-        uniforms[4] = cam.x;         uniforms[5] = cam.y;         uniforms[6] = cam.z;          uniforms[7] = controls.getViewMode() === 2 ? 1 : 0;
+        uniforms[4] = cam.x;         uniforms[5] = cam.y;         uniforms[6] = cam.z;          uniforms[7] = viewMode === 2 ? 1 : 0;
         uniforms[8] = cam.lookYaw;   uniforms[9] = cam.lookPitch; uniforms[10] = preset.qLevel; uniforms[11] = activeCount;
         uniforms[12] = st.px;        uniforms[13] = st.py;        uniforms[14] = st.pz;         uniforms[15] = st.playerYaw;
         uniforms[16] = st.walkPhase; uniforms[17] = st.walkSpeed; uniforms[18] = steveRes.headRelYaw; uniforms[19] = st.headPitch;
@@ -560,7 +563,7 @@ async function start() {
         uniforms[32] = boatInfo.bx;  uniforms[33] = boatInfo.by;  uniforms[34] = boatInfo.bz;   uniforms[35] = boatInfo.boatYaw;
         uniforms[36] = boatInfo.pitch; uniforms[37] = boatInfo.roll; uniforms[38] = boatInfo.paddleEquip; uniforms[39] = boatInfo.rowPhase;
         uniforms[40] = boatInfo.leftSweep; uniforms[41] = boatInfo.rightSweep; uniforms[42] = boatInfo.leftDip; uniforms[43] = boatInfo.rightDip;
-        uniforms[44] = boatInfo.inBoat ? 1 : 0; uniforms[45] = boatInfo.bodyLean; uniforms[46] = boatInfo.grabReach; uniforms[47] = boatInfo.hideWgslBoat || 0;
+        uniforms[44] = boatInfo.inBoat ? 1 : 0; uniforms[45] = boatInfo.bodyLean; uniforms[46] = boatInfo.grabReach; uniforms[47] = st.hideWgslSteve ? 1 : 0;
 
         device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
@@ -581,6 +584,17 @@ async function start() {
 
             boatSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
                 cam, boatInfo,
+                rainAmount: env.rainAmount,
+                unifiedFill: env.unifiedFill,
+                flash: env.flash,
+                bolt: env.bolt,
+                stormDark: env.stormDark,
+                wetness: env.surfaceWetness,
+                depthView
+            });
+
+            steveSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
+                cam, viewMode, boatInfo,
                 rainAmount: env.rainAmount,
                 unifiedFill: env.unifiedFill,
                 flash: env.flash,
