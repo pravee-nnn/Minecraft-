@@ -64,9 +64,7 @@ function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.
                 seatX: s.seatX, seatY: s.seatY, seatZ: s.seatZ, turnDelta: boatYaw - prevYaw, speed
             };
         },
-        resolvePlayerCollision(px, py, pz) {
-            return { x: px, y: py, z: pz, collided: false, onDeck: false };
-        },
+        resolvePlayerCollision(px, py, pz) { return { x: px, y: py, z: pz, collided: false, onDeck: false }; },
         toggleBoard({ px, pz }) {
             if (!inBoat) {
                 if (Math.hypot(px - bx, pz - bz) > 4.6) return null;
@@ -206,7 +204,6 @@ ${boatWgsl}
     let solidHit = traceVoxelsPrimary(ro, rd, select(68, select(84, 100, qL > 1.5), qL > 0.5));
     let boatHit = traceBoat(ro, rd);
     var steveHit: SteveHit; steveHit.hit = false; steveHit.dist = 1e6;
-    // Skip primary raytraced Steve once steve_mesh.json raster pass is active (shadows & water reflections still trace Steve)
     if (u.camPos.w < 0.5 && u.boatState.w < 0.5 && rayNearSteve(ro, rd)) {
         steveHit = traceSteve(ro, rd);
     }
@@ -335,35 +332,20 @@ async function start() {
     audioStatus.style.color = (stormAudio.rainBufs.length + stormAudio.thunderBufs.length + stormAudio.wanderBufs.length) > 0 ? "#8aff81" : "#ffaa66";
 
     const sampler = device.createSampler({
-        magFilter: "linear",
-        minFilter: "linear",
-        mipmapFilter: "linear",
-        addressModeU: "repeat",
-        addressModeV: "repeat"
+        magFilter: "linear", minFilter: "linear", mipmapFilter: "linear",
+        addressModeU: "repeat", addressModeV: "repeat"
     });
 
     logLoad("Generating voxel world...", "title");
     const { worldPacked, topYPacked } = buildVoxelWorld();
-    const worldBuffer = device.createBuffer({
-        label: "Voxel World Buffer",
-        size: worldPacked.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
+    const worldBuffer = device.createBuffer({ label: "Voxel World Buffer", size: worldPacked.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(worldBuffer, 0, worldPacked);
-
-    const topYBuffer = device.createBuffer({
-        label: "Column TopY Buffer",
-        size: topYPacked.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
+    const topYBuffer = device.createBuffer({ label: "Column TopY Buffer", size: topYPacked.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(topYBuffer, 0, topYPacked);
     logLoad("Voxel world buffers uploaded", "ok");
 
     logLoad("Compiling WGSL shaders...", "title");
-    const module = device.createShaderModule({
-        label: "Steve + Boat + Real Water Shader",
-        code: buildCombinedShader(boatWgslCode)
-    });
+    const module = device.createShaderModule({ label: "Steve + Boat + Real Water Shader", code: buildCombinedShader(boatWgslCode) });
     const comp = await module.getCompilationInfo();
     const errs = comp.messages.filter((m) => m.type === "error");
     if (errs.length) throw new Error(errs.map((m) => `WGSL Line ${m.lineNum}: ${m.message}`).join("\n"));
@@ -391,11 +373,7 @@ async function start() {
     });
     logLoad("Render pipeline ready", "ok");
 
-    const uniformBuffer = device.createBuffer({
-        label: "Scene Uniforms",
-        size: 576,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-    });
+    const uniformBuffer = device.createBuffer({ label: "Scene Uniforms", size: 576, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const texView = texArray.createView({ dimension: "2d-array" });
     const bindGroup = device.createBindGroup({
         layout: bindGroupLayout,
@@ -413,14 +391,8 @@ async function start() {
         if (w <= 0 || h <= 0) return null;
         if (sharedDepthTex && sharedDepthW === w && sharedDepthH === h) return sharedDepthView;
         if (sharedDepthTex) sharedDepthTex.destroy();
-        sharedDepthW = w;
-        sharedDepthH = h;
-        sharedDepthTex = device.createTexture({
-            label: "Shared Raymarch + Boat + Steve Depth",
-            size: [w, h, 1],
-            format: "depth24plus",
-            usage: GPUTextureUsage.RENDER_ATTACHMENT
-        });
+        sharedDepthW = w; sharedDepthH = h;
+        sharedDepthTex = device.createTexture({ label: "Shared Raymarch + Boat + Steve Depth", size: [w, h, 1], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
         sharedDepthView = sharedDepthTex.createView();
         return sharedDepthView;
     }
@@ -438,15 +410,11 @@ async function start() {
     });
 
     const steveSys = createSteveSystem({
-        device, format,
-        WATER_Y, WX, WZ,
+        device, format, WATER_Y, WX, WZ,
         startX: 72.2, startY: 8.5, startZ: 69.5, startYaw: 1.55,
-        collidesPlayer,
-        isSolidAt,
+        collidesPlayer, isSolidAt,
         resolveBoatCollision: (px, py, pz, r) =>
-            boatSys.resolvePlayerCollision
-                ? boatSys.resolvePlayerCollision(px, py, pz, r)
-                : { x: px, y: py, z: pz, collided: false, onDeck: false },
+            boatSys.resolvePlayerCollision ? boatSys.resolvePlayerCollision(px, py, pz, r) : { x: px, y: py, z: pz, collided: false, onDeck: false },
         spawnRipple: (x, z, s) => waterSys.spawnRipple(x, z, s),
         stormAudio
     });
@@ -456,34 +424,23 @@ async function start() {
 
     const getCurrentCam = () => {
         const { camYaw, camPitch } = controls.getCameraAngles();
-        return steveSys.computeCameraState({
-            camYaw,
-            camPitch,
-            viewMode: controls.getViewMode(),
-            inBoat: boatSys.getRenderState().inBoat
-        });
+        return steveSys.computeCameraState({ camYaw, camPitch, viewMode: controls.getViewMode(), inBoat: boatSys.getRenderState().inBoat });
     };
 
     const controls = createControls({
-        canvas,
-        stormAudio,
+        canvas, stormAudio,
         onToggleRain: () => envSys.toggleRain(),
         onToggleThunder: () => envSys.toggleThunder(currentTime),
         onToggleBoard: () => {
             const st = steveSys.getState();
             const r = boatSys.toggleBoard({ px: st.px, py: st.py, pz: st.pz, playerYaw: st.playerYaw });
-            if (r) {
-                steveSys.applyBoardResult(r);
-                if (r.boarded) controls.setCamYaw(r.boatYaw);
-            }
+            if (r) { steveSys.applyBoardResult(r); if (r.boarded) controls.setCamYaw(r.boatYaw); }
         },
         onCanBoardOrInBoat: () => {
             const bs = boatSys.getRenderState();
             return Boolean(bs.canBoard || bs.inBoat);
         },
-        onTapWater: (cx, cy) => {
-            waterSys.triggerTapWater(cx, cy, canvas.getBoundingClientRect(), getCurrentCam(), steveSys.getState().py, stormAudio);
-        },
+        onTapWater: (cx, cy) => waterSys.triggerTapWater(cx, cy, canvas.getBoundingClientRect(), getCurrentCam(), steveSys.getState().py, stormAudio),
         onCameraDrag: () => steveSys.resetHeadFacingUser(),
         onQualityChange: () => resize()
     });
@@ -494,11 +451,7 @@ async function start() {
         const lim = device.limits.maxTextureDimension2D;
         const w = Math.min(lim, Math.max(1, Math.floor((canvas.clientWidth || innerWidth) * dpr)));
         const h = Math.min(lim, Math.max(1, Math.floor((canvas.clientHeight || innerHeight) * dpr)));
-        if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-            configureCanvas();
-        }
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; configureCanvas(); }
         boatSys.resize(window.innerWidth, window.innerHeight);
     }
 
@@ -507,6 +460,8 @@ async function start() {
     resize();
 
     loading.style.display = "none";
+    window.__markBootComplete?.();
+
     let frames = 0, fpsStart = performance.now(), previous = performance.now();
 
     function frame(now) {
@@ -525,18 +480,14 @@ async function start() {
 
         const boatInfo = boatSys.update(dt, currentTime, {
             px: preSteve.px, py: preSteve.py, pz: preSteve.pz,
-            moveX, moveY, wantJump, wavesEnabled,
-            rainAmount: env.rainAmount, cam: preCam
+            moveX, moveY, wantJump, wavesEnabled, rainAmount: env.rainAmount, cam: preCam
         });
         controls.updateBoardButton(boatInfo);
 
         const { camYaw, camPitch } = controls.getCameraAngles();
         const viewMode = controls.getViewMode();
         const steveRes = steveSys.update(dt, currentTime, {
-            boatInfo, moveX, moveY, wantJump, wantDive,
-            camYaw, camPitch,
-            viewMode,
-            lookActive: controls.isLookActive()
+            boatInfo, moveX, moveY, wantJump, wantDive, camYaw, camPitch, viewMode, lookActive: controls.isLookActive()
         });
         if (steveRes.camYawDelta !== 0) controls.addCamYaw(steveRes.camYawDelta);
 
@@ -583,25 +534,13 @@ async function start() {
             pass.end();
 
             boatSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
-                cam, boatInfo,
-                rainAmount: env.rainAmount,
-                unifiedFill: env.unifiedFill,
-                flash: env.flash,
-                bolt: env.bolt,
-                stormDark: env.stormDark,
-                wetness: env.surfaceWetness,
-                depthView
+                cam, boatInfo, rainAmount: env.rainAmount, unifiedFill: env.unifiedFill,
+                flash: env.flash, bolt: env.bolt, stormDark: env.stormDark, wetness: env.surfaceWetness, depthView
             });
 
             steveSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
-                cam, viewMode, boatInfo,
-                rainAmount: env.rainAmount,
-                unifiedFill: env.unifiedFill,
-                flash: env.flash,
-                bolt: env.bolt,
-                stormDark: env.stormDark,
-                wetness: env.surfaceWetness,
-                depthView
+                cam, viewMode, boatInfo, rainAmount: env.rainAmount, unifiedFill: env.unifiedFill,
+                flash: env.flash, bolt: env.bolt, stormDark: env.stormDark, wetness: env.surfaceWetness, depthView
             });
 
             device.queue.submit([enc.finish()]);
@@ -613,8 +552,7 @@ async function start() {
             const fps = Math.round((frames * 1000) / el);
             fpsElement.textContent = `FPS: ${fps} (${preset.name})`;
             weatherStatus.textContent = envSys.getStatusText(boatInfo);
-            frames = 0;
-            fpsStart = now;
+            frames = 0; fpsStart = now;
         }
 
         requestAnimationFrame(frame);
