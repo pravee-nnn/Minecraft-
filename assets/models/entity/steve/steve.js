@@ -3,6 +3,13 @@
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
+export const STEVE_RENDER_MODES = Object.freeze({
+    NORMAL: 0,
+    SUNLIGHT: 1,
+    MINECRAFT_WORLD: 2,
+    AMBIENT_POM: 3
+});
+
 export const STEVE_WGSL_CODE = /* wgsl */ `
 fn traceSteve(roWorld: vec3<f32>, rdWorld: vec3<f32>) -> SteveHit {
     var best: SteveHit;
@@ -166,7 +173,11 @@ fn shadeSteve(sh: SteveHit, rd: vec3<f32>) -> vec3<f32> {
         else if (sh.matId == 5u) { aL = 22; }
         else if (sh.matId == 6u) { aL = 25; }
         else if (sh.matId == 7u || sh.matId == 8u) { aL = 28; }
-        alb = srgbToLinear(sampleTexRGBA(sh.uv, aL, sh.dist, 1.5).rgb);
+        let texCol = sampleTexRGBA(sh.uv, aL, sh.dist, 1.5).rgb;
+        alb = srgbToLinear(texCol);
+        // Subtle procedural relief from single skin luminance
+        let luma = dot(texCol, vec3<f32>(0.299, 0.587, 0.114));
+        alb *= mix(0.86, 1.08, clamp(luma, 0.0, 1.0));
     }
 
     alb = mix(alb, pow(max(alb, vec3<f32>(0.001)), vec3<f32>(1.12)) * 0.72, wet * 0.65);
@@ -214,6 +225,7 @@ struct StevePassUniforms {
     sunDir: vec4<f32>,
     weather: vec4<f32>,
     waterInfo: vec4<f32>, // x=waterY, y=wetness, z=stormDark, w=underCam
+    modeInfo: vec4<f32>,  // x=renderMode (0=normal, 1=sunlight, 2=mcWorld, 3=ambientPom), y=ambientBoost, z=pomStrength, w=bloomBoost
 };
 
 @group(0) @binding(0) var<uniform> sp: StevePassUniforms;
@@ -243,62 +255,191 @@ struct VSOut {
     return out;
 }
 
-fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
+fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32, mode: i32) -> vec3<f32> {
     let elev = clamp(max(dir.y, 0.0), 0.0, 1.0);
-    let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), overcast);
-    let zen = mix(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.23, 0.28, 0.36), overcast);
+    let horBase = select(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.68, 0.85, 1.00), mode == 2);
+    let zenBase = select(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.22, 0.54, 0.96), mode == 2);
+    let hor = mix(horBase, vec3<f32>(0.50, 0.56, 0.64), overcast);
+    let zen = mix(zenBase, vec3<f32>(0.23, 0.28, 0.36), overcast);
     return mix(hor, zen, pow(elev, 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
 }
 
-@fragment fn fsSteve(in: VSOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(steveTex, steveSampler, in.uv);
-    if (texel.a < 0.05) {
-        discard;
+// Procedural height from single steve.png (luminance + alpha edges)
+fn skinHeight(uv: vec2<f32>) -> f32 {
+    let t = textureSampleLevel(steveTex, steveSampler, uv, 0.0);
+    let luma = dot(t.rgb, vec3<f32>(0.299, 0.587, 0.114));
+    return clamp(luma * 0.82 + t.a * 0.18, 0.0, 1.0);
+}
+
+// Clamp POM ray-march inside the current 64x64 Minecraft skin texel tile to prevent seam bleed
+fn pomSingleSkinUV(uv: vec2<f32>, viewTS: vec3<f32>, depthScale: f32, outDepth: ptr<function, f32>) -> vec2<f32> {
+    let dims = vec2<f32>(textureDimensions(steveTex, 0));
+    let tile = max(dims * (1.0 / 64.0), vec2<f32>(8.0));
+    let tileMin = floor(uv * tile) / tile + vec2<f32>(0.25) / dims;
+    let tileMax = (floor(uv * tile) + vec2<f32>(1.0)) / tile - vec2<f32>(0.25) / dims;
+
+    let layers = 10.0;
+    let layerDepth = 1.0 / layers;
+    var curDepth = 0.0;
+    let parallax = (viewTS.xy / max(viewTS.z, 0.35)) * depthScale;
+    let dUV = parallax / layers;
+
+    var curUV = uv;
+    var curH = 1.0 - skinHeight(clamp(curUV, tileMin, tileMax));
+
+    for (var i = 0; i < 10; i++) {
+        if (curDepth >= curH) { break; }
+        curUV = clamp(curUV - dUV, tileMin, tileMax);
+        curH = 1.0 - skinHeight(curUV);
+        curDepth += layerDepth;
     }
 
+    let prevUV = clamp(curUV + dUV, tileMin, tileMax);
+    let afterD = curH - curDepth;
+    let beforeD = (1.0 - skinHeight(prevUV)) - (curDepth - layerDepth);
+    let w = clamp(afterD / max(afterD - beforeD, 0.0001), 0.0, 1.0);
+    *outDepth = mix(curDepth, curDepth - layerDepth, w);
+    return clamp(mix(curUV, prevUV, w), tileMin, tileMax);
+}
+
+fn pomSelfShadowSingleSkin(uv: vec2<f32>, lightTS: vec3<f32>, startDepth: f32, depthScale: f32) -> f32 {
+    if (lightTS.z <= 0.06 || depthScale <= 0.0001) { return 1.0; }
+    let dims = vec2<f32>(textureDimensions(steveTex, 0));
+    let tile = max(dims * (1.0 / 64.0), vec2<f32>(8.0));
+    let tileMin = floor(uv * tile) / tile + vec2<f32>(0.25) / dims;
+    let tileMax = (floor(uv * tile) + vec2<f32>(1.0)) / tile - vec2<f32>(0.25) / dims;
+
+    let startH = 1.0 - startDepth;
+    let steps = 5.0;
+    let dUV = (lightTS.xy / max(lightTS.z, 0.35)) * depthScale / steps;
+    let stepH = (1.0 - startH) / steps;
+    var curH = startH;
+    var curUV = uv;
+    var shadow = 0.0;
+
+    for (var i = 1; i <= 5; i++) {
+        curUV = clamp(curUV + dUV, tileMin, tileMax);
+        curH += stepH;
+        let hSample = skinHeight(curUV);
+        if (hSample > curH) {
+            shadow = max(shadow, (hSample - curH) * (1.0 - f32(i) / (steps + 1.0)) * 1.8);
+        }
+    }
+    return clamp(1.0 - shadow, 0.42, 1.0);
+}
+
+@fragment fn fsSteve(in: VSOut) -> @location(0) vec4<f32> {
     let toCam = sp.camPos.xyz - in.worldPos;
     let dist = length(toCam);
     let V = toCam / max(dist, 0.0001);
 
     var n = normalize(in.normal);
-    if (dot(n, V) < 0.0) {
-        n = -n;
-    }
+    if (dot(n, V) < 0.0) { n = -n; }
+
+    let mode = i32(round(sp.modeInfo.x));
+    let ambBoost = max(sp.modeInfo.y, 0.1);
+    let pomStr = max(sp.modeInfo.z, 0.0);
+    let bloomBoost = max(sp.modeInfo.w, 0.0);
+
+    var uv = in.uv;
+    var pomDepth = 0.0;
+    var pomShadow = 1.0;
 
     let sunDir = normalize(sp.sunDir.xyz);
-    let ndotl = max(dot(n, sunDir), 0.0);
     let rain = sp.weather.x;
     let flash = sp.weather.z;
     let waterY = sp.waterInfo.x;
     let wet = sp.waterInfo.y;
     let overcast = max(sp.waterInfo.z, rain * 0.85);
 
+    if (mode == 3 && pomStr > 0.0001) {
+        let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+        let T = normalize(cross(upRef, n));
+        let B = cross(n, T);
+        let viewTS = vec3<f32>(dot(V, T), dot(V, B), dot(V, n));
+        let lightTS = vec3<f32>(dot(sunDir, T), dot(sunDir, B), dot(sunDir, n));
+        let depthScale = 0.014 * pomStr;
+        uv = pomSingleSkinUV(in.uv, viewTS, depthScale, &pomDepth);
+        pomShadow = pomSelfShadowSingleSkin(uv, lightTS, pomDepth, depthScale);
+    }
+
+    let texel = textureSample(steveTex, steveSampler, uv);
+    if (texel.a < 0.05) { discard; }
+
     var alb = pow(max(texel.rgb, vec3<f32>(0.001)), vec3<f32>(2.2));
+
+    // Procedural bump normal in Ambient + POM mode (no separate normal/bump maps needed)
+    if (mode == 3 && pomStr > 0.0001) {
+        let dims = vec2<f32>(textureDimensions(steveTex, 0));
+        let tx = 1.0 / max(dims.x, 1.0);
+        let ty = 1.0 / max(dims.y, 1.0);
+        let hL = skinHeight(uv - vec2<f32>(tx, 0.0));
+        let hR = skinHeight(uv + vec2<f32>(tx, 0.0));
+        let hU = skinHeight(uv - vec2<f32>(0.0, ty));
+        let hD = skinHeight(uv + vec2<f32>(0.0, ty));
+        let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+        let T = normalize(cross(upRef, n));
+        let B = cross(n, T);
+        let grad = vec2<f32>(hL - hR, hD - hU) * (1.8 * pomStr);
+        n = normalize(n + T * grad.x + B * grad.y);
+    }
+
+    let ndotl = max(dot(n, sunDir), 0.0);
 
     let waterSoak = 1.0 - smoothstep(waterY - 0.04, waterY + 0.28, in.worldPos.y);
     let wMix = clamp(max(waterSoak, wet * 0.68), 0.0, 1.0);
-    let rough = mix(0.82, 0.22, wMix);
+    var rough = mix(0.84, 0.22, wMix);
     if (wMix > 0.01) {
         alb = mix(alb, pow(max(alb, vec3<f32>(0.001)), vec3<f32>(1.12)) * 0.70, wMix);
     }
 
     let H = normalize(sunDir + V);
     let ndv = max(dot(n, V), 0.001);
+
+    // Mode-specific lighting profiles
+    var sunTint = vec3<f32>(1.78, 1.58, 1.32);
+    var sunMul = 1.0;
+    var ambMul = 0.86;
+    var specMul = 0.45;
+    var aoFac = mix(1.0, 1.0 - pomDepth * 0.45, select(0.0, 1.0, mode == 3));
+
+    if (mode == 1) {
+        // Sunlight
+        sunTint = vec3<f32>(2.35, 2.02, 1.56);
+        sunMul = 1.35;
+        ambMul = 0.62;
+        specMul = 0.85;
+        rough = min(rough, 0.58);
+    } else if (mode == 2) {
+        // Minecraft World
+        let mcBounce = mix(vec3<f32>(0.68, 0.82, 0.58), vec3<f32>(0.88, 0.96, 1.05), n.y * 0.5 + 0.5);
+        sunTint = vec3<f32>(1.95, 1.84, 1.60) * mcBounce;
+        sunMul = 1.15;
+        ambMul = 1.02;
+        specMul = 0.16;
+    } else if (mode == 3) {
+        // Ambient + POM
+        sunTint = vec3<f32>(2.05, 1.82, 1.52);
+        sunMul = 1.18 * pomShadow;
+        ambMul = 1.25;
+        specMul = 0.58;
+    }
+
     let specPow = mix(16.0, 96.0, 1.0 - rough);
-    let spec = pow(max(dot(n, H), 0.0), specPow) * (1.0 - rough) * 0.45 * (1.0 - overcast * 0.82);
+    let spec = pow(max(dot(n, H), 0.0), specPow) * (1.0 - rough) * specMul * (1.0 - overcast * 0.82);
 
     let skyAmb = mix(vec3<f32>(0.24, 0.30, 0.38), vec3<f32>(0.54, 0.66, 0.82), n.y * 0.5 + 0.5)
-               * mix(0.64, 0.94, overcast);
+               * mix(0.64, 0.94, overcast) * ambBoost;
 
     var col = alb * (
-        vec3<f32>(1.78, 1.58, 1.32) * ndotl * (1.0 - overcast * 0.82) +
-        skyAmb * 0.86 +
+        sunTint * ndotl * sunMul * (1.0 - overcast * 0.82) +
+        skyAmb * ambMul * aoFac +
         vec3<f32>(0.82, 0.86, 1.15) * flash * 1.10
     ) + vec3<f32>(1.0, 0.97, 0.90) * spec;
 
     if (wMix > 0.05) {
         let fres = 0.03 + 0.45 * pow(max(1.0 - ndv, 0.0), 4.5);
-        col = mix(col, evalSteveSkyRefl(reflect(-V, n), overcast, flash) * 0.85, fres * wMix * 0.45);
+        col = mix(col, evalSteveSkyRefl(reflect(-V, n), overcast, flash, mode) * 0.85, fres * wMix * 0.45);
     }
 
     if (in.worldPos.y < waterY) {
@@ -308,12 +449,15 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     }
 
     if (sp.waterInfo.w < 0.5) {
-        let fogCol = evalSteveSkyRefl(vec3<f32>(-V.x, max(-V.y, 0.0), -V.z), overcast, flash);
+        let fogCol = evalSteveSkyRefl(vec3<f32>(-V.x, max(-V.y, 0.0), -V.z), overcast, flash, mode);
         col = mix(col, fogCol, clamp(1.0 - exp(-dist * dist * mix(0.000036, 0.00010, overcast)), 0.0, 0.78));
     }
 
     let mapped = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+    let outRgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    // Bloom mask in alpha for optional downstream bloom passes (0.0 in Normal mode)
+    let bloomMask = select(0.0, clamp((max(col.r, max(col.g, col.b)) - 1.05) * bloomBoost, 0.0, 1.0), mode == 1 || mode == 3);
+    return vec4<f32>(outRgb, select(1.0, max(0.05, bloomMask), bloomBoost > 0.001));
 }
 `;
 
@@ -402,7 +546,6 @@ function parseSteveMeshBuffer(arrayBuffer) {
     const dv = new DataView(arrayBuffer);
     const magic = dv.getUint32(0, true);
 
-    // Format A: Binary GLB (Blockbench glTF 2.0 export saved as steve_mesh.json)
     if (magic === 0x46546C67) {
         let gltf = null;
         let binOffset = -1;
@@ -437,37 +580,25 @@ function parseSteveMeshBuffer(arrayBuffer) {
             left_leg: [-0.11875, 0.75, 0]
         };
 
-        const groupVerts = {
-            head: [],
-            body: [],
-            right_arm: [],
-            left_arm: [],
-            right_leg: [],
-            left_leg: []
-        };
+        const groupVerts = { head: [], body: [], right_arm: [], left_arm: [], right_leg: [], left_leg: [] };
 
         for (const node of gltf.nodes) {
             const nameLower = String(node.name || "").toLowerCase();
-            // Parent joint nodes hold children and define the joint pivot translation
             if (Array.isArray(node.children) && node.children.length > 0 && Array.isArray(node.translation)) {
-                if (nameLower.includes("waist")) {
-                    pivots.waist = [...node.translation];
-                } else {
+                if (nameLower.includes("waist")) pivots.waist = [...node.translation];
+                else {
                     const gk = mapSteveGroupKey(node.name);
                     if (gk) pivots[gk] = [...node.translation];
                 }
             }
         }
 
-        // Extract every mesh leaf node (both base limbs & outer layers) into its joint-local group
         for (const node of gltf.nodes) {
             if (typeof node.mesh !== "number") continue;
             const gk = mapSteveGroupKey(node.name);
             if (!gk) continue;
-
             const mesh = gltf.meshes[node.mesh];
             if (!mesh?.primitives) continue;
-
             const t = Array.isArray(node.translation) ? node.translation : [0, 0, 0];
             const dst = groupVerts[gk];
 
@@ -476,16 +607,11 @@ function parseSteveMeshBuffer(arrayBuffer) {
                 const norm = readGltfAccessor(gltf, dv, binOffset, prim.attributes?.NORMAL);
                 const uv = readGltfAccessor(gltf, dv, binOffset, prim.attributes?.TEXCOORD_0);
                 if (!pos || !uv) continue;
-
-                const idx = typeof prim.indices === "number"
-                    ? readGltfAccessor(gltf, dv, binOffset, prim.indices)
-                    : null;
+                const idx = typeof prim.indices === "number" ? readGltfAccessor(gltf, dv, binOffset, prim.indices) : null;
                 const count = idx ? idx.length : (pos.length / 3);
-
                 for (let k = 0; k < count; k++) {
                     const vi = idx ? idx[k] : k;
-                    const p3 = vi * 3;
-                    const p2 = vi * 2;
+                    const p3 = vi * 3, p2 = vi * 2;
                     dst.push(
                         pos[p3] + t[0], pos[p3 + 1] + t[1], pos[p3 + 2] + t[2],
                         norm ? norm[p3] : 0, norm ? norm[p3 + 1] : 1, norm ? norm[p3 + 2] : 0,
@@ -495,7 +621,6 @@ function parseSteveMeshBuffer(arrayBuffer) {
             }
         }
 
-        // Optional fallback PNG bytes embedded inside GLB if steve.png is missing on disk
         let embeddedPngBlob = null;
         const img0 = gltf.images?.[0];
         if (img0 && typeof img0.bufferView === "number") {
@@ -505,11 +630,9 @@ function parseSteveMeshBuffer(arrayBuffer) {
                 embeddedPngBlob = new Blob([bytes], { type: img0.mimeType || "image/png" });
             }
         }
-
         return { pivots, groupVerts, embeddedPngBlob };
     }
 
-    // Format B: Plain JSON with `groups` (same style as boat_mesh.json)
     try {
         const text = new TextDecoder("utf-8").decode(new Uint8Array(arrayBuffer));
         const data = JSON.parse(text);
@@ -519,9 +642,9 @@ function parseSteveMeshBuffer(arrayBuffer) {
                 head: data.groups.head?.pivot || [0, 0.75, 0],
                 body: data.groups.body?.pivot || [0, 0.75, 0],
                 right_arm: data.groups.right_arm?.pivot || [0.3125, 0.625, 0],
-                left_arm: data.groups.left_arm?.pivot || [-0.3125, 0.625, 0],
+                left_arm: [-0.3125, 0.625, 0],
                 right_leg: data.groups.right_leg?.pivot || [0.11875, 0.75, 0],
-                left_leg: data.groups.left_leg?.pivot || [-0.11875, 0.75, 0]
+                left_leg: [-0.11875, 0.75, 0]
             };
             const groupVerts = {};
             for (const k of ["head", "body", "right_arm", "left_arm", "right_leg", "left_leg"]) {
@@ -540,6 +663,7 @@ export function createSteveSystem({
     device, format,
     WATER_Y, WX, WZ,
     startX = 72.2, startY = 8.5, startZ = 69.5, startYaw = 1.55,
+    initialRenderMode = STEVE_RENDER_MODES.NORMAL,
     collidesPlayer, isSolidAt, resolveBoatCollision, spawnRipple, stormAudio
 }) {
     let px = startX, py = startY, pz = startZ, vy = 0;
@@ -549,7 +673,38 @@ export function createSteveSystem({
     let walkPhase = 0, walkSpeed = 0, stepSide = 1;
     let lastWakeTime = 0, lastStepSfxTime = 0, lastStrokeSfxTime = 0;
 
-    // WebGPU raster pipeline state for steve_mesh.json + steve.png
+    let renderMode = Number.isFinite(initialRenderMode)
+        ? Math.max(0, Math.min(3, Math.floor(initialRenderMode)))
+        : STEVE_RENDER_MODES.NORMAL;
+    let ambientBoost = 1.0;
+    let pomStrength = 1.0;
+    let bloomBoost = 0.65;
+
+    function setRenderMode(mode, opts = {}) {
+        if (typeof mode === "string") {
+            const map = {
+                normal: 0,
+                sunlight: 1,
+                sun: 1,
+                minecraft: 2,
+                world: 2,
+                minecraft_world: 2,
+                ambient_pom: 3,
+                pom: 3,
+                ambient: 3
+            };
+            mode = map[mode.toLowerCase()] ?? 0;
+        }
+        renderMode = Math.max(0, Math.min(3, Math.floor(Number(mode) || 0)));
+        if (typeof opts.ambientBoost === "number") ambientBoost = Math.max(0.1, opts.ambientBoost);
+        if (typeof opts.pomStrength === "number") pomStrength = Math.max(0, opts.pomStrength);
+        if (typeof opts.bloomBoost === "number") bloomBoost = Math.max(0, opts.bloomBoost);
+    }
+
+    if (typeof window !== "undefined") {
+        window.__setSteveRenderMode = (m, opts) => setRenderMode(m, opts);
+    }
+
     const steveScale = 0.94;
     let meshReady = false;
     let bindGroupLayout = null, pipeline = null, sampler = null, steveTexView = null;
@@ -650,7 +805,6 @@ export function createSteveSystem({
             return;
         }
 
-        // Load steve.png directly from assets/textures/entity/steve/steve.png
         let externalTexLoaded = false;
         const texPromise = (async () => {
             const candidates = [
@@ -671,7 +825,6 @@ export function createSteveSystem({
             window.__logLoad?.("steve.png not found in assets/textures/entity/steve/", "warn");
         })();
 
-        // Load steve_mesh.json (Blockbench GLB or JSON)
         let embeddedBlob = null;
         const meshPromise = (async () => {
             const meshCandidates = [
@@ -721,7 +874,6 @@ export function createSteveSystem({
 
         await Promise.all([texPromise, meshPromise]);
 
-        // Only fall back to GLB-embedded texture if steve.png was missing
         if (!externalTexLoaded && embeddedBlob) {
             try {
                 await uploadSteveTextureFromBlob(embeddedBlob, "steve_embedded.png");
@@ -951,12 +1103,24 @@ export function createSteveSystem({
     }
 
     function renderRasterPass(encoder, colorView, width, height, {
-        cam, viewMode, boatInfo, rainAmount, unifiedFill, flash, bolt, stormDark, wetness, depthView
+        cam, viewMode, boatInfo, rainAmount, unifiedFill, flash, bolt, stormDark, wetness, depthView,
+        renderMode: passMode, sunDir, ambientBoost: passAmb, pomStrength: passPom, bloomBoost: passBloom
     }) {
         if (viewMode === 2) return;
         if (!meshReady || !pipeline || !partUniformBuffer || !steveTexView || !bindGroups[0]) return;
         const dView = depthView || ensureFallbackDepthTexture(width, height);
         if (!dView) return;
+
+        const activeMode = (typeof passMode === "number")
+            ? Math.max(0, Math.min(3, Math.floor(passMode)))
+            : renderMode;
+        const activeAmb = (typeof passAmb === "number") ? passAmb : ambientBoost;
+        const activePom = (typeof passPom === "number") ? passPom : pomStrength;
+        const activeBloom = (typeof passBloom === "number") ? passBloom : bloomBoost;
+
+        const sx = sunDir?.[0] ?? -0.24;
+        const sy = sunDir?.[1] ?? 0.54;
+        const sz = sunDir?.[2] ?? -0.806;
 
         const aspect = width / Math.max(1, height);
         const fov = 2 * Math.atan(1.0 / 1.15);
@@ -975,7 +1139,6 @@ export function createSteveSystem({
         const eq = boatInfo.paddleEquip || 0;
         const gr = boatInfo.grabReach || 0;
 
-        // Root transform: position -> yaw -> boat pitch/roll around seat -> scale
         let rootMat = mat4Identity();
         rootMat = mat4Multiply(rootMat, mat4Translate(px, py, pz));
         rootMat = mat4Multiply(rootMat, mat4RotY(bodyYaw));
@@ -990,7 +1153,6 @@ export function createSteveSystem({
         const sw = Math.sin(walkPhase) * Math.min(walkSpeed, 1.0) * 0.65;
         const headRelYaw = Math.max(-0.88, Math.min(0.88, wrapAngle(headYaw - playerYaw)));
 
-        // Positive X rotation swings hanging limbs forward (-Z); negative swings back (+Z)
         const leftArmPitch  = inBoat ? (0.58 + eq * 0.42 + gr * 0.32 - (boatInfo.leftSweep || 0) * 0.85) : sw;
         const rightArmPitch = inBoat ? (0.58 + eq * 0.42 + gr * 0.32 - (boatInfo.rightSweep || 0) * 0.85) : -sw;
         const leftArmRoll   = inBoat ? (-0.22 - eq * 0.16) : -0.04;
@@ -1000,7 +1162,6 @@ export function createSteveSystem({
         const leftLegRoll   = inBoat ? -0.14 : 0;
         const rightLegRoll  = inBoat ? 0.14 : 0;
 
-        // Waist hierarchy (Head, Body, Arms inherit waist pivot + upper-body lean)
         let waistMat = mat4Multiply(rootMat, mat4Translate(pivots.waist[0], pivots.waist[1], pivots.waist[2]));
         waistMat = mat4Multiply(waistMat, mat4RotX(bLean));
 
@@ -1033,9 +1194,10 @@ export function createSteveSystem({
             partUniformData.set(viewProj, 0);
             partUniformData.set(partModels[i], 16);
             partUniformData[32] = cam.x; partUniformData[33] = cam.y; partUniformData[34] = cam.z; partUniformData[35] = 0;
-            partUniformData[36] = -0.24; partUniformData[37] = 0.54; partUniformData[38] = -0.806; partUniformData[39] = 0;
+            partUniformData[36] = sx; partUniformData[37] = sy; partUniformData[38] = sz; partUniformData[39] = 0;
             partUniformData[40] = rainAmount; partUniformData[41] = unifiedFill; partUniformData[42] = flash; partUniformData[43] = bolt;
             partUniformData[44] = WATER_Y; partUniformData[45] = wetness; partUniformData[46] = stormDark; partUniformData[47] = underCam;
+            partUniformData[48] = activeMode; partUniformData[49] = activeAmb; partUniformData[50] = activePom; partUniformData[51] = activeBloom;
             device.queue.writeBuffer(partUniformBuffer, i * uniformStride, partUniformData);
         }
 
@@ -1066,9 +1228,22 @@ export function createSteveSystem({
             px, py, pz, playerYaw, walkPhase, walkSpeed, headPitch,
             headRelYaw: Math.max(-0.88, Math.min(0.88, wrapAngle(headYaw - playerYaw))),
             meshReady,
-            hideWgslSteve: meshReady && Boolean(steveTexView)
+            hideWgslSteve: meshReady && Boolean(steveTexView),
+            renderMode,
+            ambientBoost,
+            pomStrength,
+            bloomBoost
         };
     }
 
-    return { update, getState, applyBoardResult, resetHeadFacingUser, computeCameraState, renderRasterPass };
+    return {
+        update,
+        getState,
+        setRenderMode,
+        getRenderMode: () => renderMode,
+        applyBoardResult,
+        resetHeadFacingUser,
+        computeCameraState,
+        renderRasterPass
+    };
 }
