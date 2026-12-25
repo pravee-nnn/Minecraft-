@@ -1,5 +1,5 @@
 // @ts-nocheck
-// water.js - Expanded boat-hull water cutout, ripple rings, caustics, Beer-Lambert absorption & furrow puddles
+// water.js - High-realism reflective/refractive water, capillary waves, caustics, shoreline foam & boat hull cutout
 
 export const WATER_WGSL_CODE = /* wgsl */ `
 fn isInsideBoatHull(pXZ: vec2<f32>) -> bool {
@@ -20,10 +20,10 @@ fn evalRippleHeight(pXZ: vec2<f32>) -> f32 {
         let age = u.time - rp.z;
         if (age <= 0.0 || age > 4.5) { continue; }
         let dist = length(pXZ - rp.xy);
-        let rad = age * 2.15;
+        let rad = age * 2.20;
         let diff = dist - rad;
-        let env = exp(-diff * diff * 5.2) * exp(-age * 0.95);
-        h = h + sin(diff * 11.5) * env * rp.w * 0.032;
+        let env = exp(-diff * diff * 5.0) * exp(-age * 0.92);
+        h = h + sin(diff * 12.0) * env * rp.w * 0.036;
     }
     return h;
 }
@@ -35,61 +35,65 @@ fn evalWaterWave(pXZ: vec2<f32>) -> f32 {
         let t = u.time;
         let w1 = noise2(pXZ * 0.36 + vec2<f32>(t * 0.18, -t * 0.14));
         let w2 = noise2(pXZ * 0.36 + vec2<f32>(5.2 - t * 0.15, t * 0.17));
-        let warp = vec2<f32>(w1 - 0.5, w2 - 0.5) * 0.80;
+        let warp = vec2<f32>(w1 - 0.5, w2 - 0.5) * 0.85;
         let p1 = rot2(pXZ + warp, 0.38);
         let p2 = rot2(pXZ - warp * 0.65, -0.78);
-        h = h + (noise2(p1 * vec2<f32>(0.85, 1.35) + vec2<f32>(t * 0.36, t * 0.21)) - 0.5) * 0.055;
-        h = h + (noise2(p2 * vec2<f32>(2.1, 2.9) + vec2<f32>(-t * 0.48, t * 0.32)) - 0.5) * 0.022;
-        h = h + sin(pXZ.x * 0.52 + pXZ.y * 0.31 + t * 1.45) * 0.022;
+        let p3 = rot2(pXZ * 1.45, 1.12);
+
+        // Multi-scale realistic ocean/lake swell + capillary chop
+        h = h + (noise2(p1 * vec2<f32>(0.85, 1.35) + vec2<f32>(t * 0.36, t * 0.21)) - 0.5) * 0.062;
+        h = h + (noise2(p2 * vec2<f32>(2.15, 2.95) + vec2<f32>(-t * 0.48, t * 0.32)) - 0.5) * 0.026;
+        h = h + (noise2(p3 * vec2<f32>(4.6, 5.4) + vec2<f32>(t * 0.82, -t * 0.64)) - 0.5) * 0.009;
+        h = h + sin(pXZ.x * 0.52 + pXZ.y * 0.31 + t * 1.45) * 0.024;
     }
     if (rain > 0.04) {
-        let cell = floor(pXZ * 2.6);
-        let f = fract(pXZ * 2.6) - 0.5;
+        let cell = floor(pXZ * 2.8);
+        let f = fract(pXZ * 2.8) - 0.5;
         let rnd = hash21(cell);
-        let ph = fract(u.time * (1.4 + rnd * 1.1) + rnd * 6.28);
+        let ph = fract(u.time * (1.5 + rnd * 1.2) + rnd * 6.28);
         let d = length(f);
-        let ring = sin((d - ph * 0.48) * 32.0) * exp(-abs(d - ph * 0.48) * 14.0) * (1.0 - ph);
-        h = h + ring * rain * 0.016;
+        let ring = sin((d - ph * 0.48) * 34.0) * exp(-abs(d - ph * 0.48) * 14.0) * (1.0 - ph);
+        h = h + ring * rain * 0.020;
     }
     return h;
 }
 
 fn waterNormal(pXZ: vec2<f32>) -> vec3<f32> {
-    let e = 0.06;
+    let e = 0.055;
     let hc = evalWaterWave(pXZ);
     let hx = evalWaterWave(pXZ + vec2<f32>(e, 0.0));
     let hz = evalWaterWave(pXZ + vec2<f32>(0.0, e));
-    return normalize(vec3<f32>(hc - hx, e * 1.15, hc - hz));
+    return normalize(vec3<f32>(hc - hx, e * 1.05, hc - hz));
 }
 
 fn computeCaustics(pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let overcast = max(u.boltData.z, u.weather.x * 0.85);
-    if (overcast > 0.92 || dist > 32.0) { return vec3<f32>(0.0); }
-    let t = u.time * 0.85;
-    let uv1 = pos.xz * 0.72 + vec2<f32>(t * 0.22, -t * 0.17);
-    let uv2 = rot2(pos.xz * 0.94, 0.65) + vec2<f32>(-t * 0.19, t * 0.24);
+    if (overcast > 0.94 || dist > 36.0) { return vec3<f32>(0.0); }
+    let t = u.time * 0.92;
+    let uv1 = pos.xz * 0.78 + vec2<f32>(t * 0.24, -t * 0.18);
+    let uv2 = rot2(pos.xz * 1.02, 0.65) + vec2<f32>(-t * 0.21, t * 0.26);
     let c1 = 1.0 - abs(noise2(uv1) * 2.0 - 1.0);
     let c2 = 1.0 - abs(noise2(uv2) * 2.0 - 1.0);
-    let caust = pow(clamp(c1 * c2 * 1.45, 0.0, 1.0), 3.2);
-    let fade = (1.0 - smoothstep(10.0, 32.0, dist)) * (1.0 - overcast * 0.88);
-    return vec3<f32>(0.52, 0.76, 0.90) * caust * fade * 0.85;
+    let caust = pow(clamp(c1 * c2 * 1.55, 0.0, 1.0), 3.0);
+    let fade = (1.0 - smoothstep(12.0, 36.0, dist)) * (1.0 - overcast * 0.86);
+    return vec3<f32>(0.58, 0.84, 0.96) * caust * fade * 1.05;
 }
 
 fn applyBeerLambert(col: vec3<f32>, dist: f32) -> vec3<f32> {
     let overcast = max(u.boltData.z, u.weather.x * 0.85);
-    let ab = exp(-vec3<f32>(0.24, 0.072, 0.042) * min(dist, 42.0));
-    let scatter = mix(vec3<f32>(0.015, 0.145, 0.23), vec3<f32>(0.010, 0.075, 0.13), overcast);
+    let ab = exp(-vec3<f32>(0.22, 0.068, 0.040) * min(dist, 44.0));
+    let scatter = mix(vec3<f32>(0.016, 0.165, 0.255), vec3<f32>(0.010, 0.078, 0.135), overcast);
     return col * ab + scatter * (1.0 - ab);
 }
 
 fn underwaterGodRays(ro: vec3<f32>, rd: vec3<f32>, maxD: f32) -> vec3<f32> {
     let overcast = max(u.boltData.z, u.weather.x * 0.85);
-    if (overcast > 0.85) { return vec3<f32>(0.0); }
+    if (overcast > 0.88) { return vec3<f32>(0.0); }
     let sunDir = normalize(SUN_DIR);
     let sd = max(dot(rd, sunDir), 0.0);
-    let beam = pow(sd, 6.0) * (1.0 - overcast) * min(maxD / 14.0, 1.0);
+    let beam = pow(sd, 5.5) * (1.0 - overcast) * min(maxD / 14.0, 1.0);
     let shimmer = 0.65 + 0.35 * sin(ro.x * 1.4 + u.time * 1.8 + rd.x * 5.0);
-    return vec3<f32>(0.18, 0.42, 0.56) * beam * shimmer * 0.32;
+    return vec3<f32>(0.20, 0.46, 0.60) * beam * shimmer * 0.38;
 }
 
 fn renderWaterAbove(wP: vec3<f32>, rd: vec3<f32>, wD: f32) -> vec3<f32> {
@@ -99,30 +103,40 @@ fn renderWaterAbove(wP: vec3<f32>, rd: vec3<f32>, wD: f32) -> vec3<f32> {
     let n = waterNormal(wP.xz);
     let V = -rd;
     let ndv = max(dot(n, V), 0.001);
-    let fres = clamp(0.025 + 0.94 * pow(1.0 - ndv, 4.6), 0.025, 0.97);
+    let fres = clamp(0.022 + 0.95 * pow(1.0 - ndv, 4.8), 0.022, 0.98);
 
     let R = reflect(rd, n);
-    let skyRefl = evalReflectSky(vec3<f32>(R.x, max(R.y, 0.015), R.z));
+    let skyRefl = evalReflectSky(vec3<f32>(R.x, max(R.y, 0.012), R.z));
 
     let refrRd = normalize(refract(rd, n, 0.75));
-    let bedHit = traceVoxelsPrimary(wP + refrRd * 0.08, refrRd, 28);
-    var underCol = mix(vec3<f32>(0.012, 0.11, 0.19), vec3<f32>(0.008, 0.06, 0.11), overcast);
+    let bedHit = traceVoxelsPrimary(wP + refrRd * 0.06, refrRd, 20);
+    var underCol = mix(vec3<f32>(0.014, 0.125, 0.21), vec3<f32>(0.008, 0.062, 0.115), overcast);
+    var foam = 0.0;
+
     if (bedHit.hit) {
         let bedBase = shadeSolidPrimary(bedHit, refrRd, false)
                     + computeCaustics(bedHit.hitPos, wD + bedHit.dist);
         underCol = applyBeerLambert(bedBase, bedHit.dist);
+        // Subtle shallow-water shoreline foam
+        let depth = max(0.0, WATER_Y - bedHit.hitPos.y);
+        let foamNoise = noise2(wP.xz * 4.5 + vec2<f32>(u.time * 0.35, -u.time * 0.28));
+        foam = (1.0 - smoothstep(0.0, 0.32, depth)) * smoothstep(0.35, 0.75, foamNoise) * 0.42;
     }
 
     let H = normalize(sunDir + V);
-    let spec = pow(max(dot(n, H), 0.0), 190.0) * 2.2 * (1.0 - overcast * 0.86);
-    var col = mix(underCol, skyRefl, fres) + vec3<f32>(1.0, 0.96, 0.88) * spec;
+    let specTight = pow(max(dot(n, H), 0.0), 260.0) * 3.2 * (1.0 - overcast * 0.88);
+    let specBroad = pow(max(dot(n, H), 0.0), 36.0) * 0.28 * (1.0 - overcast * 0.82);
+
+    var col = mix(underCol, skyRefl, fres)
+            + vec3<f32>(1.0, 0.97, 0.90) * (specTight + specBroad);
+    col = mix(col, mix(vec3<f32>(0.88, 0.94, 0.98), vec3<f32>(0.55, 0.60, 0.68), overcast), foam);
 
     if (flash > 0.005) {
-        col = col + vec3<f32>(0.35, 0.42, 0.65) * flash * fres * 0.45;
+        col = col + vec3<f32>(0.48, 0.50, 0.78) * flash * fres * 0.65;
     }
 
     let fogCol = evalFogColor(rd);
-    let fogF = clamp(1.0 - exp(-wD * wD * mix(0.000036, 0.00010, overcast)), 0.0, 0.85);
+    let fogF = clamp(1.0 - exp(-wD * wD * mix(0.000028, 0.000085, overcast)), 0.0, 0.84);
     return mix(col, fogCol, fogF);
 }
 
@@ -131,9 +145,9 @@ fn renderWaterUnderside(ro: vec3<f32>, rd: vec3<f32>, wP: vec3<f32>, wD: f32) ->
     let refr = refract(rd, n, 1.333);
     var col = vec3<f32>(0.0);
     if (length(refr) > 0.001) {
-        col = evalReflectSky(normalize(refr)) * 0.88;
+        col = evalReflectSky(normalize(refr)) * 0.92;
     } else {
-        col = mix(vec3<f32>(0.018, 0.18, 0.28), vec3<f32>(0.012, 0.10, 0.16), u.boltData.z);
+        col = mix(vec3<f32>(0.020, 0.20, 0.30), vec3<f32>(0.012, 0.10, 0.16), u.boltData.z);
     }
     return applyBeerLambert(col, wD);
 }
@@ -196,7 +210,7 @@ export function createWaterSystem({ MAX_RIPPLES = 24, WATER_Y = 7.94 }) {
         const fz = -Math.cos(cam.lookYaw) * Math.cos(cam.lookPitch);
         const rx = Math.cos(cam.lookYaw);
         const rz = -Math.sin(cam.lookYaw);
-        const upX = -fz * 0 - (-Math.sin(cam.lookPitch) * Math.sin(cam.lookYaw));
+        const upX = Math.sin(cam.lookPitch) * Math.sin(cam.lookYaw);
         const upY = Math.cos(cam.lookPitch);
         const upZ = -Math.sin(cam.lookPitch) * Math.cos(cam.lookYaw);
 
