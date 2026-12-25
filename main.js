@@ -50,7 +50,7 @@ fn shadeBoat(bh: BoatHit, rd: vec3<f32>, applyAirFog: bool) -> vec3<f32> {
 `;
 
 function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.5, startYaw = 1.55, isSolidAt, spawnRipple, stormAudio }) {
-    let bx = startX, by = WATER_Y - 0.14, bz = startZ, boatYaw = startYaw, speed = 0, turnVel = 0, inBoat = false;
+    let bx = startX, by = WATER_Y - 0.02, bz = startZ, boatYaw = startYaw, speed = 0, turnVel = 0, inBoat = false;
     function seat() {
         return {
             seatX: bx + Math.sin(boatYaw) * 0.12,
@@ -75,7 +75,7 @@ function createFallbackBoatSystem({ WATER_Y, WX, WZ, startX = 69.2, startZ = 69.
             const nx = bx + fx * speed * dt, nz = bz + fz * speed * dt;
             if (!isSolidAt(nx, WATER_Y - 0.15, bz)) bx = Math.max(6, Math.min(WX - 6, nx));
             if (!isSolidAt(bx, WATER_Y - 0.15, nz)) bz = Math.max(6, Math.min(WZ - 6, nz));
-            by = WATER_Y - 0.14 + Math.sin(tSec * 1.6) * 0.03;
+            by = WATER_Y - 0.02 + Math.sin(tSec * 1.6) * 0.03;
             const s = seat();
             return {
                 bx, by, bz, boatYaw, pitch: 0, roll: 0,
@@ -641,11 +641,15 @@ async function start() {
         const st = steveSys.getState();
         const cam = getCurrentCam();
         const camUnder = cam.y < WATER_Y;
+        const submergeDepth = Math.max(0, WATER_Y - cam.y);
         const lDx = 64 - cam.x, lDz = 64 - cam.z;
         const dLake = Math.hypot(lDx, lDz);
         const nearW = steveRes.touchingWater ? 1 : Math.max(0, 1 - Math.max(0, dLake - 11) / 18);
         const panL = dLake > 1 ? ((lDx * Math.cos(cam.lookYaw) + lDz * -Math.sin(cam.lookYaw)) / dLake) * 0.65 : 0;
-        stormAudio.updateAmbience(camUnder || steveRes.headUnderwater, nearW, panL, env.rainAmount, env.unifiedFill);
+        stormAudio.updateAmbience(
+            camUnder || steveRes.headUnderwater,
+            nearW, panL, env.rainAmount, env.unifiedFill, submergeDepth
+        );
 
         const activeCount = waterSys.packActiveRipples(uniforms, 48, currentTime, cam);
         const preset = controls.getQualityPreset();
@@ -731,7 +735,8 @@ async function start() {
                 bolt: env.bolt,
                 stormDark: env.stormDark,
                 wetness: env.surfaceWetness,
-                depthView
+                depthView,
+                tSec: currentTime
             });
 
             steveSys.renderRasterPass(enc, colorView, canvas.width, canvas.height, {
