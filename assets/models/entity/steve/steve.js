@@ -1,5 +1,5 @@
 // @ts-nocheck
-// assets/models/entity/steve/steve.js - Rasterized steve_mesh.json + 1000217732_* PBR maps
+// assets/models/entity/steve/steve.js - Rasterized steve_mesh.json + 1000217732_* PBR + Minecraft 1st-person hands
 
 import { wrapAngle, withTimeout } from "../../../../world.js";
 
@@ -228,7 +228,7 @@ fn evalSteveSkyRefl(dir: vec3<f32>, overcast: f32, flash: f32) -> vec3<f32> {
     let elev = clamp(max(dir.y, 0.0), 0.0, 1.0);
     let hor = mix(vec3<f32>(0.76, 0.87, 0.98), vec3<f32>(0.50, 0.56, 0.64), overcast);
     let zen = mix(vec3<f32>(0.20, 0.48, 0.88), vec3<f32>(0.23, 0.28, 0.36), overcast);
-    return mix(hor, zen, pow(max(elev, 0.0001), 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.78;
+    return mix(hor, zen, pow(max(elev, 0.0001), 0.52)) + vec3<f32>(0.28, 0.31, 0.42) * flash * 0.55;
 }
 
 @fragment fn fsSteve(in: VSOut) -> @location(0) vec4<f32> {
@@ -551,6 +551,7 @@ export function createSteveSystem({
             const { dir, prefix } = STEVE_PBR_PATHS;
             const keys = ["basecolor", "normal", "ao", "roughness", "metallic", "height", "bump"];
             const bmps = await Promise.all(keys.map((k) => fetchAnyBitmap([
+                new URL("../../../textures/entity/steve/" + prefix + "_" + k + ".png", import.meta.url).href,
                 dir + "/" + prefix + "_" + k + ".png",
                 "assets/textures/entity/steve/" + prefix + "_" + k + ".png",
                 "./" + prefix + "_" + k + ".png"
@@ -631,10 +632,10 @@ export function createSteveSystem({
 
         const meshPromise = (async () => {
             const candidates = [
+                new URL("./steve_mesh.json", import.meta.url).href,
                 "./assets/models/entity/steve/steve_mesh.json",
                 "assets/models/entity/steve/steve_mesh.json",
-                "./steve_mesh.json",
-                "steve_mesh.json"
+                "./steve_mesh.json"
             ];
             for (const url of candidates) {
                 try {
@@ -883,7 +884,6 @@ export function createSteveSystem({
     function renderRasterPass(encoder, colorView, width, height, {
         cam, boatInfo, viewMode, rainAmount, unifiedFill, flash, bolt, boltAzimuth, stormDark, wetness, depthView
     }) {
-        if (viewMode === 2) return;
         if (!meshReady || !pipeline || !partUniformBuffer || bindGroups.length === 0 || !depthView) return;
 
         const aspect = width / Math.max(1, height);
@@ -894,8 +894,78 @@ export function createSteveSystem({
         const fz = -Math.cos(cam.lookYaw) * Math.cos(cam.lookPitch);
         const view = mat4LookAt(cam.x, cam.y, cam.z, cam.x + fx, cam.y + fy, cam.z + fz);
         const viewProj = mat4Multiply(proj, view);
-
         const inBoat = Boolean(boatInfo && boatInfo.inBoat);
+        const underCam = cam.y < WATER_Y ? 1.0 : 0.0;
+
+        // First-person Minecraft hands
+        if (viewMode === 2) {
+            let camMat = mat4Identity();
+            camMat = mat4Multiply(camMat, mat4Translate(cam.x, cam.y, cam.z));
+            camMat = mat4Multiply(camMat, mat4RotY(cam.lookYaw));
+            camMat = mat4Multiply(camMat, mat4RotX(cam.lookPitch));
+
+            const bobX = Math.cos(walkPhase) * walkSpeed * 0.035;
+            const bobY = Math.abs(Math.sin(walkPhase)) * walkSpeed * 0.04;
+            const fpParts = inBoat
+                ? ["right_arm", "right_arm_layer", "left_arm", "left_arm_layer"]
+                : ["right_arm", "right_arm_layer"];
+
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [{ view: colorView, loadOp: "load", storeOp: "store" }],
+                depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" }
+            });
+            pass.setPipeline(pipeline);
+
+            for (let i = 0; i < STEVE_PARTS.length; i++) {
+                const p = STEVE_PARTS[i];
+                if (!fpParts.includes(p.key)) continue;
+                const pb = partBuffers[p.key];
+                if (!pb || pb.count === 0 || !bindGroups[i]) continue;
+
+                const isRight = p.key.startsWith("right_arm");
+                const side = isRight ? 1 : -1;
+                const rowOff = inBoat
+                    ? (isRight ? (boatInfo.rightSweep || 0) : (boatInfo.leftSweep || 0)) * 0.16
+                    : 0;
+
+                let handMat = mat4Multiply(camMat, mat4Translate(side * 0.44 + bobX * side, -0.46 - bobY, -0.62 - rowOff));
+                handMat = mat4Multiply(handMat, mat4RotX(-0.95 + (inBoat ? rowOff * 1.4 : 0)));
+                handMat = mat4Multiply(handMat, mat4RotY(side * 0.25));
+                handMat = mat4Multiply(handMat, mat4Scale(0.75, 0.75, 0.75));
+                handMat = mat4Multiply(handMat, mat4Translate(-pb.pivot[0], -pb.pivot[1], -pb.pivot[2]));
+
+                partUniformData.set(viewProj, 0);
+                partUniformData.set(handMat, 16);
+                partUniformData[32] = cam.x;
+                partUniformData[33] = cam.y;
+                partUniformData[34] = cam.z;
+                partUniformData[35] = 0;
+                partUniformData[36] = -0.24;
+                partUniformData[37] = 0.54;
+                partUniformData[38] = -0.806;
+                partUniformData[39] = 0;
+                partUniformData[40] = rainAmount;
+                partUniformData[41] = unifiedFill;
+                partUniformData[42] = flash;
+                partUniformData[43] = bolt;
+                partUniformData[44] = WATER_Y;
+                partUniformData[45] = wetness;
+                partUniformData[46] = stormDark;
+                partUniformData[47] = underCam;
+                partUniformData[48] = p.outer;
+                partUniformData[49] = hasNormalMap;
+                partUniformData[50] = hasPbrMap;
+                partUniformData[51] = boltAzimuth || 0;
+                device.queue.writeBuffer(partUniformBuffer, i * uniformStride, partUniformData);
+
+                pass.setBindGroup(0, bindGroups[i]);
+                pass.setVertexBuffer(0, pb.buffer);
+                pass.draw(pb.count);
+            }
+            pass.end();
+            return;
+        }
+
         const bodyYaw = inBoat ? boatInfo.boatYaw : playerYaw;
         const bPitch = inBoat ? (boatInfo.pitch || 0) : 0;
         const bRoll = inBoat ? (boatInfo.roll || 0) : 0;
@@ -959,7 +1029,6 @@ export function createSteveSystem({
             left_leg: lLegMat, left_leg_layer: lLegMat
         };
 
-        const underCam = cam.y < WATER_Y ? 1.0 : 0.0;
         for (let i = 0; i < STEVE_PARTS.length; i++) {
             const p = STEVE_PARTS[i];
             if (!partBuffers[p.key]) continue;
